@@ -1,0 +1,60 @@
+/// <reference types="vitest/config" />
+import { svelte } from '@sveltejs/vite-plugin-svelte'
+import { defineConfig } from 'vite'
+import { VitePWA } from 'vite-plugin-pwa'
+
+/**
+ * Cross-origin isolation (COOP/COEP) enables SharedArrayBuffer. It is OFF by default because the
+ * Android app can't have it: Capacitor's local server sends no COOP/COEP and has no setting for
+ * them (measured on the Pixel 6 Pro: crossOriginIsolated = false). Keeping dev, preview and e2e
+ * non-isolated means code that silently depends on SharedArrayBuffer fails locally first.
+ * Opt in for experiments with PULSE_COI=1.
+ */
+const crossOriginIsolation = process.env['PULSE_COI']
+  ? { 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' }
+  : {}
+
+export default defineConfig({
+  plugins: [
+    svelte(),
+    VitePWA({
+      // 'prompt', not 'autoUpdate': a new version must never reload the page mid-practice.
+      registerType: 'prompt',
+      // Registered from src/platform/service-worker.ts, which skips it inside the Android app.
+      injectRegister: false,
+      pwaAssets: { config: true, overrideManifestIcons: true },
+      manifest: {
+        name: 'Pulse — smart metronome',
+        short_name: 'Pulse',
+        description: 'Offline smart metronome: finds the beat in a song and builds a click track.',
+        theme_color: '#0b0d12',
+        background_color: '#0b0d12',
+        display: 'standalone',
+        orientation: 'any',
+        start_url: '/',
+        scope: '/',
+        categories: ['music', 'utilities'],
+      },
+      workbox: {
+        // Everything the app needs offline: code (incl. .mjs worklet modules), WASM, click samples,
+        // models and data. scripts/check-precache.mjs fails the build if any file is left out.
+        // Not *.webmanifest: the plugin precaches its generated manifest itself, and a second
+        // entry with a different revision makes Workbox throw while the service worker starts.
+        globPatterns: [
+          '**/*.{js,mjs,css,html,svg,png,ico,woff2,wasm,onnx,bin,json,wav,mp3,ogg,flac}',
+        ],
+        // Essentia.js and later WASM/model files exceed Workbox's 2 MiB default.
+        maximumFileSizeToCacheInBytes: 32 * 1024 * 1024,
+        navigateFallback: 'index.html',
+        cleanupOutdatedCaches: true,
+      },
+    }),
+  ],
+  server: { headers: crossOriginIsolation },
+  preview: { headers: crossOriginIsolation },
+  worker: { format: 'es' },
+  test: {
+    include: ['src/**/*.test.ts'],
+    environment: 'node',
+  },
+})

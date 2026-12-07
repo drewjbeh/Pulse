@@ -1,0 +1,27 @@
+{
+  /* Platform-neutral core (IMPLEMENTATION_PLAN §0.3): runs in workers, Node (bench) and Vitest.
+     No DOM lib and no Vite types, so DOM APIs and Vite-only imports fail to compile here.
+     WebWorker lib is the smallest lib that declares WebAssembly and AbortSignal; ESLint
+     (eslint.config.js) additionally bans worker-only globals such as self and postMessage. */
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.core.tsbuildinfo",
+    "target": "es2023",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2023", "WebWorker"],
+    "types": [],
+    "noEmit": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "moduleDetection": "force",
+    "skipLibCheck": true,
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true
+  },
+  "include": ["src/core/**/*.ts"],
+  "exclude": ["src/**/*.test.ts"]
+}

@@ -1,0 +1,104 @@
+/**
+ * Pulse data model: see docs/SPEC.md §7.
+ * Times are seconds from the start of the source audio unless noted otherwise.
+ */
+
+export type TempoMode = 'fixed' | 'follow'
+
+export interface Meter {
+  num: number
+  den: number
+}
+
+export interface BpmCandidate {
+  bpm: number
+  score: number
+}
+
+export interface Section {
+  /** Section start, seconds. */
+  start: number
+  /** `null` = beats only, no bar structure (FR-A7). */
+  meter: Meter | null
+  /** Fixed mode: constant tempo of this section. */
+  bpm?: number
+  /** Fixed mode: phase of the grid, seconds. */
+  offset?: number
+}
+
+export interface Beat {
+  /** Beat time, seconds. */
+  t: number
+  /** Position in the bar, 1 = downbeat. `null` when the section is beats only. */
+  barPos: number | null
+  confidence?: number
+  /** Set by manual edits; kept through re-analysis of other regions (FR-E6). */
+  userEdited?: boolean
+}
+
+export interface BeatMap {
+  version: 1
+  sourceSampleRate: number
+  /** Seconds. */
+  duration: number
+  mode: TempoMode
+  suggestedMode: TempoMode
+  /** BeatEngine id, e.g. "essentia-multifeature". */
+  engine: string
+  globalBpm: number
+  bpmCandidates: BpmCandidate[]
+  sections: Section[]
+  beats: Beat[]
+  /** Global user nudge, milliseconds. */
+  offsetMs: number
+  /** 0..1, beat tracking. */
+  confidence: number
+  /** 0..1, downbeat/meter heuristic (FR-A3). */
+  meterConfidence: number
+}
+
+export type ClickSound = 'woodblock' | 'beep' | 'sidestick' | 'cowbell'
+
+export interface ClickSettings {
+  sound: ClickSound
+  /** Levels in dB. */
+  levels: { downbeat: number; beat: number; subdivision: number }
+  subdivision: 1 | 2 | 3 | 4
+  /** FR-C5. Default comes from `BeatMap.meterConfidence`. */
+  accentDownbeat: boolean
+}
+
+export interface PracticeSettings {
+  /** Seconds, usually bar-snapped. */
+  loop?: { start: number; end: number }
+  /** Playback speed, MIN_SPEED – MAX_SPEED (see timing.ts). */
+  speed: number
+  countInBars: 0 | 1 | 2
+}
+
+export interface ExportSettings {
+  mode: 'click' | 'mix' | 'split'
+  splitClickSide?: 'L' | 'R'
+  musicGainDb: number
+  clickGainDb: number
+  format: 'wav16' | 'wav24' | 'mp3'
+  mp3Kbps?: 128 | 192 | 256 | 320
+  range: 'full' | 'loop'
+  /** Render at practice speed (FR-X5). */
+  applySpeed: boolean
+  sampleRate: 'source' | 44100 | 48000
+  extras: ('midi' | 'csv' | 'audacity' | 'json')[]
+}
+
+export interface Session {
+  id: string
+  title: string
+  /** OPFS path of the stored audio copy. */
+  audioRef: string
+  createdAt: number
+  openedAt: number
+  beatMap: BeatMap
+  click: ClickSettings
+  practice: PracticeSettings
+  export: ExportSettings
+}

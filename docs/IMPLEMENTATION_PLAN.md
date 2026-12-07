@@ -46,18 +46,18 @@ Sizes are relative: S = a few sessions, M = about a week of focused work, L = mo
 ### M0 — Foundations and risk-reduction spikes · **M**
 
 **Setup**
-- `git init`. Scaffold Vite + Svelte 5 + TS. Set up lint, format, Vitest and Playwright.
+- ✅ `git init`. Scaffold Vite + Svelte 5 + TS. Set up lint, format, Vitest and Playwright.
 - Toolchain on this Mac: ✅ done with `scripts/setup-android.sh` (JDK 21, Android SDK platform 37.0 + build-tools 37.0.0, platform-tools, pnpm). Run `source scripts/env.sh` before Gradle or `adb` commands.
-- Initialize Capacitor (Android). Build a debug APK and install it on the **Pixel 6 Pro** over USB. Confirm `chrome://inspect` debugging works.
-- Add the PWA manifest and service worker. Confirm the app loads offline.
+- ✅ Initialize Capacitor (Android). Build a debug APK and install it on the **Pixel 6 Pro** over USB. Confirm `chrome://inspect` debugging works.
+- ✅ Add the PWA manifest and service worker. Confirm the app loads offline (e2e test, plus `scripts/check-precache.mjs` after every build).
 
 **Spikes** (each answers one question and produces a short note in `docs/spikes/`)
 
 | Spike | Question | Pass criterion |
 |---|---|---|
 | S1 Essentia.js | Does `essentia.js` load in a Vite-bundled module worker, in the browser and in the APK WebView? Does it expose `RhythmExtractor2013` (multifeature and degara)? How long does a 4-minute song take on the Pixel? What is the highest `maxTempo` it accepts (FR-A8)? | Works in both. First timing recorded (an early read on the gate). Tempo ceiling known |
-| S2 Time-stretch | Signalsmith Stretch vs Rubber Band (WASM): quality at 50–75% speed, CPU use on the Pixel inside an AudioWorklet | No dropouts at 50% on the Pixel. **Decides D6** |
-| S3 Threading model | Is `crossOriginIsolated` (needed for SharedArrayBuffer) available in the Capacitor WebView? | Decides whether stretching runs **in the worklet** (preferred, no SharedArrayBuffer) or in a worker feeding a ring buffer |
+| S2 Time-stretch | Signalsmith Stretch vs Rubber Band (WASM): quality at 50–75% speed, CPU use on the Pixel inside an AudioWorklet. CSP traps (from the scaffold review): Signalsmith loads its worklet from a blob: URL by default, so set `SignalsmithStretch.moduleUrl` to a same-origin `?url` import. Rubber Band's embind code calls `new Function`, which only shows up later as a `processorerror` and then silence. Run the comparison from a separate spike page with its own CSP and listen for `processorerror`. Shipping Rubber Band would mean adding `'unsafe-eval'` | No dropouts at 50% on the Pixel. **Decides D6** |
+| S3 Threading model | Is `crossOriginIsolated` (needed for SharedArrayBuffer) available in the Capacitor WebView? | ✅ **Answered 2026-12-07: no.** The Pixel reports `crossOriginIsolated = false`, and Capacitor 9.1's local server has no setting for COOP/COEP headers. Stretching runs **in the worklet** (SPEC §6.5). See `docs/spikes/2026-12-07-pixel-6-pro-system-check.md` |
 | S4 Codec matrix | WAV, MP3, M4A, OGG, Opus, FLAC and AIFF × Chrome desktop, Firefox, Safari and the Pixel WebView | Matrix recorded. Error messages planned for the gaps |
 | S5 MP3 encoder | `wasm-media-encoders` (LAME) vs `lamejs`: speed in a worker on the Pixel | Pick one |
 

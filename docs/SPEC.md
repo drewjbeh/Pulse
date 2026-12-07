@@ -1,11 +1,17 @@
 # Pulse — Technical Specification
 
-**Status:** v0.5 · 2026-12-07 · ready for implementation; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
+**Status:** v0.6 · 2026-12-07 · ready for implementation; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
 **Scope:** Offline smart metronome for practicing musicians. It detects tempo, beats and downbeats in an audio file, builds a click track that follows them, lets you practice with it (loop, slow down, count-in), and exports the click alone or mixed with the original audio.
 
 > Items tagged **[D#]** are confirmed decisions; **[Q#]** are still open. See §12.
 
 ### Changelog
+- **v0.6:** Changes from the M0 scaffold review and the first Pixel 6 Pro run:
+  - NFR-1 now states what the CSP covers, and that the e2e test enforces the rest;
+  - the accessibility requirement is back (NFR-10);
+  - engine confidence may be missing (`null`), in which case Pulse computes its own (§6.4);
+  - Essentia must run in a URL-loaded worker (§6.4);
+  - playback stretches inside the AudioWorklet, without SharedArrayBuffer, because the Android app can't be cross-origin isolated (§6.5).
 - **v0.5:** Changes for your genres (rock, metal including death, groove and deathcore, indie, britrock, punk):
   - a wider tempo range (FR-A8);
   - pulse-level consistency, so half-time and double-time passages don't flip the click (FR-A9);
@@ -116,7 +122,7 @@
 
 | ID | Requirement | Target |
 |----|-------------|--------|
-| NFR-1 | **Offline** | No network requests after install. Enforced by CSP `connect-src 'self'` and an end-to-end test that fails on any external request. |
+| NFR-1 | **Offline** | No network requests after install. Enforced by an end-to-end test that fails on any request to another origin (page, workers and service worker). The CSP `<meta>` tag (`connect-src 'self'`) adds protection for the document, blob: workers and AudioWorklets only: URL-loaded workers and the service worker don't inherit it. |
 | NFR-2 | **Privacy** | Audio never leaves the device. No analytics. |
 | NFR-3 | Analysis speed, 4-minute song | ≤ 5 s on a desktop (Apple M-series class), ≤ 15 s on the **Pixel 6 Pro** (APK WebView). |
 | NFR-4 | Export speed, 4-minute WAV mix at 100% | ≤ 3 s desktop, ≤ 8 s Pixel 6 Pro. At practice speed (stretching included): ≤ 15 s on the Pixel 6 Pro. |
@@ -125,6 +131,7 @@
 | NFR-7 | Accuracy | Beat F-measure (±70 ms) ≥ 0.85; tempo Acc2 ≥ 95% on the evaluation set (§9). |
 | NFR-8 | Install size | App < 25 MB including the model. |
 | NFR-9 | Platforms | Desktop Chrome, Edge, Firefox and Safari 17+; Android 10+ with Chrome or WebView 120+ (APK). **Reference device: Google Pixel 6 Pro** (Tensor G1, 12 GB RAM). Every performance target is measured on it. |
+| NFR-10 | Accessibility | Keyboard-operable; screen-reader labels and live regions for status changes; no meaning carried by colour alone (beat markers, status indicators). |
 
 ## 6. Architecture
 
@@ -202,7 +209,7 @@ interface RawBeats {
   beats: number[];                              // seconds
   bpm: number;
   bpmCandidates: { bpm: number; score: number }[];
-  confidence: number;                           // normalized 0..1
+  confidence: number | null;                    // normalized 0..1; null if the engine has none (e.g. degara)
   downbeats?: number[];                         // only if the engine provides them; otherwise the Pulse heuristic runs
 }
 ```
@@ -211,13 +218,15 @@ interface RawBeats {
 - The input must be 44.1 kHz, so the analysis copy is resampled to 44.1 kHz mono.
 - Analysis is one blocking call, so progress shows stages ("Decoding → Detecting beats → Finding downbeats") rather than a percentage.
 - Cancelling terminates the worker and starts a new one.
+- Essentia's Emscripten/embind glue generates code at runtime (`new Function`). The CSP forbids that in the document, blob: workers and worklets. So Essentia must run in a **URL-loaded module worker**: never an inline (`?worker&inline`) or blob: worker, and never on the main thread.
+- `degara` reports no confidence. When the engine returns `confidence: null`, Pulse computes `BeatMap.confidence` from beat-interval regularity.
 - The whole signal sits in the WASM heap. A 15-minute song is about 160 MB plus Essentia's internal copies; this is checked in the benchmark (§9.2).
 
 **Fallback path, triggered only by the benchmark gate (§9.2):** a neural model (e.g. *Beat This!*) exported to ONNX and run with ONNX Runtime Web, implemented as another `BeatEngine`. It would also provide real downbeats.
 
 ### 6.5 Rendering and playback
 - **Export:** clicks are mixed straight into Float32 buffers at sample positions, so no OfflineAudioContext is needed. Rendering is deterministic and works in 10 s chunks that stream into the encoder.
-- **Playback:** the AudioWorklet reads the music from a ring buffer that a worker fills with time-stretched audio. The click is synthesized inside the worklet from the BeatMap scaled by `1/speed`, so the click stays sample-accurate however much the stretch latency varies. The stretch latency is compensated for when computing the playhead.
+- **Playback:** time-stretching runs **inside the AudioWorklet**. The Android app can't be cross-origin isolated (Capacitor's local server sends no COOP/COEP; measured on the Pixel 6 Pro), so SharedArrayBuffer ring buffers between a worker and the worklet aren't available. Worklet modules must load from same-origin URLs, because the CSP blocks blob: and data: modules. The click is synthesized inside the worklet from the BeatMap scaled by `1/speed`, so the click stays sample-accurate however much the stretch latency varies. The stretch latency is compensated for when computing the playhead.
 - **Mix bus:** music gain, click gain, split-stereo routing, and a final peak limiter.
 
 ## 7. Data model
@@ -251,7 +260,7 @@ interface BeatMap {
   }[];
   beats: { t: number; barPos: number | null; confidence?: number; userEdited?: boolean }[]; // barPos null when beats only
   offsetMs: number;            // global nudge
-  confidence: number;          // 0..1, beat tracking
+  confidence: number;          // 0..1, beat tracking (from the engine, or computed by Pulse if it has none)
   meterConfidence: number;     // 0..1, downbeat/meter heuristic (FR-A3)
 }
 

@@ -1,0 +1,11 @@
+dist/
+dev-dist/
+android/
+coverage/
+playwright-report/
+test-results/
+pnpm-lock.yaml
+docs/
+bench/datasets/data/
+bench/personal/
+bench/results/

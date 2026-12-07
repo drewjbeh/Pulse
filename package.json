@@ -1,0 +1,57 @@
+{
+  "name": "pulse",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Offline smart metronome: detects tempo, beats and downbeats in an audio file and builds a click track.",
+  "type": "module",
+  "engines": {
+    "node": "^24.0.0 || >=26.0.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && node scripts/check-precache.mjs",
+    "preview": "vite preview",
+    "check": "svelte-check --tsconfig ./tsconfig.app.json && tsc -p tsconfig.worker.json && tsc -p tsconfig.core.json && tsc -p tsconfig.test.json && tsc -p tsconfig.node.json",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "verify": "pnpm check && pnpm lint && pnpm format:check && pnpm test",
+    "pwa:assets": "pwa-assets-generator",
+    "cap:sync": "pnpm build && cap sync android",
+    "android:build": "pnpm cap:sync && bash -c 'source scripts/env.sh && cd android && ./gradlew assembleDebug'",
+    "android:install": "bash -c 'source scripts/env.sh && adb install -r android/app/build/outputs/apk/debug/app-debug.apk'",
+    "android:run": "pnpm android:build && pnpm android:install && bash -c 'source scripts/env.sh && adb shell monkey -p app.pulse.metronome -c android.intent.category.LAUNCHER 1'"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "~9.1.0",
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.65.2",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@tsconfig/svelte": "^5.0.9",
+    "@types/node": "^26.6.11",
+    "@vite-pwa/assets-generator": "^2.0.0",
+    "eslint": "^10.16.0",
+    "eslint-config-prettier": "^10.1.9",
+    "eslint-plugin-svelte": "^3.24.1",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.2",
+    "prettier-plugin-svelte": "^4.2.0",
+    "svelte": "^5.60.2",
+    "svelte-check": "^4.7.9",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "~8.74.0",
+    "vite": "^8.4.1",
+    "vite-plugin-pwa": "^2.0.0",
+    "vitest": "^5.1.2",
+    "workbox-window": "^7.4.1"
+  },
+  "dependencies": {
+    "@capacitor/android": "~9.1.0",
+    "@capacitor/core": "~9.1.0",
+    "@capacitor/filesystem": "^9.0.0",
+    "@capacitor/share": "^9.0.2"
+  }
+}
