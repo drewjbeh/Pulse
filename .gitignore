@@ -1,0 +1,37 @@
+# deps / build
+node_modules/
+dist/
+.svelte-kit/
+coverage/
+playwright-report/
+test-results/
+*.tsbuildinfo
+
+# env / secrets
+.env
+.env.*
+*.keystore
+*.jks
+scripts/env.sh
+
+# Android (Capacitor)
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/captures/
+android/app/release/
+*.apk
+*.aab
+
+# benchmark data: copyrighted audio and large datasets stay local
+bench/personal/
+bench/datasets/data/
+bench/results/
+bench/.venv/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json

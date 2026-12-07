@@ -1,0 +1,408 @@
+# Pulse — Technical Specification
+
+**Status:** v0.5 · 2026-12-07 · ready for implementation; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
+**Scope:** Offline smart metronome for practicing musicians. It detects tempo, beats and downbeats in an audio file, builds a click track that follows them, lets you practice with it (loop, slow down, count-in), and exports the click alone or mixed with the original audio.
+
+> Items tagged **[D#]** are confirmed decisions; **[Q#]** are still open. See §12.
+
+### Changelog
+- **v0.5:** Changes for your genres (rock, metal including death, groove and deathcore, indie, britrock, punk):
+  - a wider tempo range (FR-A8);
+  - pulse-level consistency, so half-time and double-time passages don't flip the click (FR-A9);
+  - automatic tempo sections in Fixed mode;
+  - ×½ and ×2 on a selected range;
+  - a snare-backbeat feature in the downbeat heuristic;
+  - personal test set composition and annotation rules (§9.1), with results reported per genre (§9.2).
+- **v0.4:** Added a **downbeat accent on/off** switch (FR-C5) and a **beats-only** meter for songs whose bar structure isn't known (FR-A7). The detected meter now has its own confidence, which sets the accent default. A weak downbeat result no longer forces the ONNX path (§9.2).
+- **v0.3:** Engine: Essentia.js runs the whole v1 pipeline. A benchmark gate (§9.2) decides whether to optimize it or add an ONNX model. Downbeat and meter detection is our own heuristic, because Essentia has none. The analysis copy is 44.1 kHz, because Essentia requires it. Svelte chosen. Export at practice speed confirmed. Live mic confirmed for v2. Performance targets set against a Google Pixel 6 Pro.
+- **v0.2:** Confirmed: web app + Android APK from one codebase; personal use, so licenses are no longer a constraint; Fixed and Follow tempo modes; drummer/musician practice as the primary use case; per-beat editing in v1; loop, slow-down and count-in in v1; MP3, MIDI and marker exports; saved sessions; songs up to 15 min. Removed from v1: import of audio from video, FLAC export.
+- **v0.1:** Initial draft.
+
+---
+
+## 1. Goals
+
+| # | Goal |
+|---|------|
+| G1 | Import a local audio file and estimate its **tempo (BPM)**, **beat positions**, **downbeats / meter**, and a **confidence** score. |
+| G2 | Generate a **click track** aligned to those beats, with an accented downbeat and optional subdivisions. |
+| G3 | Let the user **audition and correct** the result, from global fixes down to single beats. |
+| G4 | **Practice:** loop a section, slow it down without changing pitch, and add a count-in. |
+| G5 | **Export** the click alone, the click mixed with the original, or a split stereo file, plus MIDI and beat markers. |
+| G6 | Run **fully offline**: after installation, no network access. No accounts and no telemetry. |
+| G7 | Run on **desktop browsers and Android** from a single codebase. |
+
+## 2. Non-goals (v1)
+
+- Real-time beat tracking from a live microphone (**v2**).
+- Warping or quantizing the original audio to a fixed grid. Slowing it down uniformly for practice *is* in scope (§4.4).
+- Importing audio from video files (MP4, MOV, MKV) and exotic formats (WMA, AC3). Moved to v2 because it needs ffmpeg.wasm.
+- FLAC export.
+- Stem separation, chord or key detection, cloud sync, accounts, and an iOS-native build.
+- Public distribution. Pulse is for personal use, so app-store compliance and license auditing are out of scope.
+
+## 3. Users
+
+**Primary:** a drummer or musician practicing. They load a song, get a click that follows it, and practice sections with the click, slowed down when needed.
+**Secondary, supported at low extra cost:** performers who want a split-stereo in-ear file; DAW users who want MIDI and markers.
+
+## 4. Functional requirements
+
+### 4.1 Import
+- **FR-I1** Import with a file picker, drag-and-drop (desktop), or the Android "Open with Pulse" / share target (APK).
+- **FR-I2** Formats: **WAV, MP3, AAC/M4A, OGG Vorbis, Opus, FLAC, AIFF**. These are decoded by the platform: Web Audio `decodeAudioData`, with WebCodecs as a fallback. Supported formats are tested on each platform. An unsupported file shows a clear error that names the format.
+- **FR-I3** Maximum length **15 minutes**. Longer files are rejected with a message.
+- **FR-I4** Show the file's metadata (duration, sample rate, channels) and a waveform overview.
+
+### 4.2 Analysis
+- **FR-A1** Output a **BeatMap** (§7): beat times, downbeat flags, beat-in-bar index, tempo and meter sections, global BPM and confidence.
+- **FR-A2** **[D2] Two tempo modes.** The user can switch between them at any time.
+  - **Fixed grid:** one constant BPM plus a phase offset (least-squares fit to the detected beats). If the tempo changes in steps (e.g. a slower middle section or a tempo change into a breakdown), change-point detection on the beat intervals splits the song into **tempo sections**, each with its own constant BPM and phase. Each section must last at least 8 bars, and its tempo must differ from its neighbours by at least 3%.
+  - **Follow:** beat-by-beat timing that tracks drift and rubato.
+  - **Auto-suggest:** if the beat-to-beat tempo deviation stays below a threshold (e.g. a standard deviation of ≤ 1.5% of the inter-beat interval), suggest Fixed; otherwise suggest Follow.
+- **FR-A3** Detect the meter, at least telling 3/4 from 4/4, using Pulse's downbeat heuristic (§6.4). It only tries 2, 3 and 4 beats per bar, so odd meters (5/4, 7/8, …) and compound meters (6/8, 12/8) are never detected; you set those by hand. The result includes a **meter confidence** (0–1): how clearly the best (meter, phase) candidate beats the runner-up.
+- **FR-A7** **Beats-only meter:** the meter can be set to *none*, which means beats without bars. It is used automatically when the meter confidence is below a threshold (initially 0.5, tuned in the benchmark), and can be chosen by hand at any time, for example for odd-meter songs you don't want to annotate. With beats only:
+  - the ruler shows beat numbers instead of bar numbers, and loops snap to beats instead of bars;
+  - count-in is given in beats (4 or 8) instead of bars;
+  - MIDI export writes no time-signature event, so DAWs assume 4/4, and the CSV `bar` column is left empty.
+- **FR-A4** Offer **alternative tempo candidates** (×½, ×2, ×⅔, ×3⁄2) as one-tap fixes.
+- **FR-A5** Analysis runs in a Web Worker and shows its current stage. It can be cancelled (the worker is terminated).
+- **FR-A6** Optional tap-tempo hint: re-analyze with the tempo range narrowed to ±15% of the tapped BPM.
+- **FR-A8** **Tempo range 40–260 BPM** at the counted (quarter-note) pulse. Fast punk, thrash and blast-beat passages can exceed Essentia's default upper limit of 208 BPM. Raise `maxTempo` as far as the algorithm allows (checked in spike S1). Above that limit, Pulse shows the half-tempo result with a prominent ×2 chip.
+- **FR-A9** **Pulse-level consistency.** Beat trackers tend to jump between metrical levels within a song, e.g. counting a half-time breakdown at half speed, or blast beats at double speed. After tracking, Pulse finds runs of beats where the interval suddenly changes by ×2 or ×½ (or ×3⁄2 / ×⅔) and re-expresses them at the song's dominant pulse level: beats are interpolated or dropped, never invented from nothing. Each change is kept as an *alternative* the user can accept for that range in one tap (FR-E3). Default: keep the dominant pulse throughout **[Q14 — decided]**.
+
+### 4.3 Review and edit
+- **FR-E1** A zoomable waveform with beat markers, downbeats emphasized, and a bar-number ruler.
+- **FR-E2** Playback of the original, the click, or both, with independent volumes and sample-accurate sync.
+- **FR-E3** **Global fixes:** nudge the offset (±1 ms steps), set BPM directly, ×½ or ×2, shift the downbeat by ±1 beat, change the meter, re-analyze. **×½, ×2 and downbeat shift also work on a selected range or section**, e.g. to switch only a breakdown to half time.
+- **FR-E4** **Per-beat editing:** drag a beat, add a beat, delete a beat, and select a range to re-fit it as a fixed grid.
+- **FR-E5** **Sections:** split the timeline at a point, and give each section its own meter and, in Fixed mode, its own BPM.
+- **FR-E6** Edited beats are flagged `userEdited` and kept through re-analysis of other regions.
+- **FR-E7** Undo and redo (command stack, at least 100 steps).
+
+### 4.4 Practice
+- **FR-P1** **Loop:** select a region (snapped to bars by default) and loop playback seamlessly, click included.
+- **FR-P2** **Slow down:** playback speed from 50% to 100% (optionally up to 125%) in 5% steps, **pitch preserved**, using a time-stretch engine running in an AudioWorklet.
+  - The **click is never time-stretched**, because stretching smears its transient. Clicks are re-scheduled at the scaled beat times (`t / speed`), so they stay crisp.
+- **FR-P3** **Count-in:** 0, 1 or 2 bars of click before playback starts, at the current speed and in the loop's meter. With a beats-only meter it is 0, 4 or 8 beats (FR-A7).
+- **FR-P4** Keyboard and on-screen shortcuts: play/pause, loop on/off, speed ±5%.
+
+### 4.5 Click generation
+- **FR-C1** At least 4 built-in click sounds (woodblock, beep, sidestick, cowbell), each with separate accent and normal samples.
+- **FR-C2** Separate levels for downbeat, beat and subdivision clicks.
+- **FR-C3** Subdivisions: none, 8ths, triplets, 16ths. Subdivision clicks are interpolated between the detected beats, so they follow drift.
+- **FR-C4** Clicks are rendered sample-accurately (a sample placed at an exact sample offset, not scheduled through timers).
+- **FR-C5** **Downbeat accent on/off.** When on, beat 1 of each bar uses the accent sample and the downbeat level. When off, every beat uses the normal sample and level; subdivisions are unaffected.
+  - **Default after analysis:** on if the meter confidence is at or above the threshold, off otherwise (which also selects a beats-only meter, FR-A7).
+  - Setting a meter by hand switches the accent on, since you then know where the bars are. You can still turn it off.
+  - The setting applies everywhere the click is used: playback, count-in, audio export and MIDI (with the accent off, every click note has the same velocity).
+  - It is saved per session, and the click panel shows it as one large switch.
+
+### 4.6 Export
+- **FR-X1** Export modes: **click only**, **mix** (with a level balance), and **split stereo** (click left, music right, or the reverse).
+- **FR-X2** Audio formats: **WAV** (16 or 24-bit, built-in encoder) and **MP3** (LAME compiled to WASM; 128, 192, 256 or 320 kbps).
+- **FR-X3** Data formats: **MIDI** (Type 1: a tempo map plus a click track on GM channel 10, accents as velocity), **CSV** (time, bar, beat), **Audacity label track**, **JSON** BeatMap.
+- **FR-X4** Export range: the whole song or the current loop region. Count-in is optional and prepends pre-roll.
+- **FR-X5** **Export at practice speed.** When the speed isn't 100%, the export sheet offers "Export at N% speed" (on by default when the speed is below 100%). The music is time-stretched offline in a worker with the same engine and quality settings as playback, so it sounds the same. The click is rendered at the scaled beat times (`t / speed`) and is never stretched. MIDI and marker exports use the same scaled timing and tempo map (BPM × speed). The file name carries the speed, e.g. `Song – click mix – 75%.mp3`.
+- **FR-X6** Mixes are normalized or peak-limited so they never clip. The sample rate is the source's or 44.1/48 kHz.
+- **FR-X7** Saving: desktop uses the File System Access API where available and a download otherwise. The APK uses the Android share sheet or the Downloads folder.
+
+### 4.7 Sessions
+- **FR-S1** Analyzed songs are saved automatically as sessions: the BeatMap, edits, click, practice and export settings, and a copy of the audio in OPFS so the session reopens without the original file.
+- **FR-S2** A session list on the home screen showing title, BPM, meter and last opened. Sessions can be renamed and deleted.
+- **FR-S3** A storage-usage display, with a warning when the browser or device quota gets close.
+
+## 5. Non-functional requirements
+
+| ID | Requirement | Target |
+|----|-------------|--------|
+| NFR-1 | **Offline** | No network requests after install. Enforced by CSP `connect-src 'self'` and an end-to-end test that fails on any external request. |
+| NFR-2 | **Privacy** | Audio never leaves the device. No analytics. |
+| NFR-3 | Analysis speed, 4-minute song | ≤ 5 s on a desktop (Apple M-series class), ≤ 15 s on the **Pixel 6 Pro** (APK WebView). |
+| NFR-4 | Export speed, 4-minute WAV mix at 100% | ≤ 3 s desktop, ≤ 8 s Pixel 6 Pro. At practice speed (stretching included): ≤ 15 s on the Pixel 6 Pro. |
+| NFR-5 | Playback | No dropouts at 50% speed with the click on the Pixel 6 Pro. Click-to-music sync error ≤ 5 ms. |
+| NFR-6 | Peak memory, 15-minute song | < 600 MB in the WebView: analyze a mono copy and render the export in chunks. |
+| NFR-7 | Accuracy | Beat F-measure (±70 ms) ≥ 0.85; tempo Acc2 ≥ 95% on the evaluation set (§9). |
+| NFR-8 | Install size | App < 25 MB including the model. |
+| NFR-9 | Platforms | Desktop Chrome, Edge, Firefox and Safari 17+; Android 10+ with Chrome or WebView 120+ (APK). **Reference device: Google Pixel 6 Pro** (Tensor G1, 12 GB RAM). Every performance target is measured on it. |
+
+## 6. Architecture
+
+### 6.1 Platform **[D4 — decided]**
+One **TypeScript web app**, delivered two ways:
+1. **Installable PWA**: a service worker precaches all assets, including WASM modules and the model, so it runs offline.
+2. **Android APK** through **Capacitor**: the same bundle in a native WebView shell. It adds "Open with" / share intents, native file saving, and offline use from the first launch. It is sideloaded, not published on the Play Store.
+
+### 6.2 Tech stack
+- **UI:** **Svelte 5** + TypeScript + Vite, built as a static single-page app (no server). Waveform drawn on Canvas.
+- **Beat engine (v1):** **Essentia.js** (WASM) running in a Web Worker, behind a `BeatEngine` interface (§6.4).
+- **Audio playback:** Web Audio API with an AudioWorklet that does time-stretching and mixes in the click.
+- **Own DSP:** TypeScript first (resampling, downbeat and meter heuristic, Fixed-grid fit, click renderer, WAV encoder). Hot paths move to Rust compiled to WASM only if profiling shows a need.
+- **Time-stretch:** **[D6]** proposed: **Signalsmith Stretch** (C++ → WASM, MIT). Alternative: Rubber Band (GPL, acceptable for personal use). Pick one after a quality and CPU comparison on Android.
+- **ML inference (conditional):** ONNX Runtime Web is added only if Essentia fails the benchmark gate (§9.2).
+- **MP3:** a LAME WASM build, run in a worker.
+- **Workers:** decoding, analysis and export run in Web Workers. Buffers move between threads as transferable ArrayBuffers.
+- **Storage:** IndexedDB for session metadata and BeatMaps, OPFS for audio.
+- **Testing:** Vitest (unit), Playwright (end-to-end, including the offline check), and the accuracy and speed benchmark harness (§9).
+
+### 6.3 Pipeline
+
+```
+File ─► Decode ─► Downmix + resample (mono analysis copy, 44.1 kHz, which Essentia requires)
+          │                         │
+          │                         ▼
+          │                Essentia RhythmExtractor2013  ◄── [D5] BeatEngine
+          │                (bpm, beat ticks, confidence, bpm estimates, intervals)
+          │                         │
+          │                         ▼
+          │                Pulse post-processing: tempo candidates (×½, ×2, …),
+          │                downbeat/meter heuristic, Fixed-grid fit, mode suggestion
+          │                         │
+          │                         ▼
+          │                      BeatMap ◄──► Editor (edit commands, undo)
+          │                         │
+          ▼                         ▼
+   Full-res audio (OPFS) ──┬─► Live playback: AudioWorklet (stretch music + click at t/speed, loop)
+                           └─► Export renderer (click synth + mix + count-in + limiter, chunked)
+                                         │
+                                         ▼
+                               WAV / MP3 encoder + MIDI / CSV / labels / JSON
+```
+
+### 6.4 Beat-tracking engine **[D5 — decided: Essentia.js first]**
+
+**v1 engine: Essentia.js `RhythmExtractor2013`.** It returns the BPM, beat ticks, a confidence score, BPM estimates and beat intervals. Pulse adds its own post-processing on top:
+
+| Step | Source | Notes |
+|---|---|---|
+| Beats and global BPM | Essentia | Default method `multifeature`. Benchmark it against `degara`, which is faster but reports no confidence |
+| Tempo candidates (×½, ×2, ×⅔, ×3⁄2) | Pulse | Scored from Essentia's `estimates` histogram and the beat-interval regularity |
+| **Downbeats and meter** | **Pulse heuristic** | Essentia has no downbeat tracker. For each meter M ∈ {2, 3, 4} and each phase p < M, score the beat-synchronous features on candidate downbeats against the other beats:
+  - low-band energy (kick and bass). This feature is down-weighted automatically when the kick is on nearly every beat or subdivision, e.g. double-bass passages;
+  - **snare backbeat**: mid-band, noise-like onsets on beats 2 and 4. This is a strong cue in rock, punk and indie;
+  - onset strength;
+  - chroma change (harmony and riffs tend to change on downbeats).
+  Feature weights are tuned on the personal set. The best (M, p) wins; 6/8 and 12/8 are set by hand. This is expected to be the weakest part, which is why one-tap downbeat shift and meter change exist |
+| Fixed-grid fit and mode suggestion | Pulse | Least-squares line through the beat times, with a tempo-deviation threshold (FR-A2) |
+| Tap-tempo hint | Pulse → Essentia | Narrows `minTempo` / `maxTempo` to ±15% of the tapped BPM and re-runs |
+| Pulse-level consistency (FR-A9) | Pulse | Detects ×2, ×½ and ×3⁄2 jumps in the beat intervals and normalizes them to the dominant level |
+| Tempo change points (FR-A2) | Pulse | Segments the beat intervals into piecewise-constant tempo sections for Fixed mode |
+
+**Engine abstraction.** This keeps a later swap cheap:
+
+```ts
+interface BeatEngine {
+  id: string;                                   // "essentia-multifeature", "essentia-degara", "onnx-beatthis", …
+  analyze(mono44k: Float32Array, opts: {
+    minBpm?: number; maxBpm?: number;
+    signal: AbortSignal;
+  }): Promise<RawBeats>;
+}
+interface RawBeats {
+  beats: number[];                              // seconds
+  bpm: number;
+  bpmCandidates: { bpm: number; score: number }[];
+  confidence: number;                           // normalized 0..1
+  downbeats?: number[];                         // only if the engine provides them; otherwise the Pulse heuristic runs
+}
+```
+
+**Constraints of Essentia:**
+- The input must be 44.1 kHz, so the analysis copy is resampled to 44.1 kHz mono.
+- Analysis is one blocking call, so progress shows stages ("Decoding → Detecting beats → Finding downbeats") rather than a percentage.
+- Cancelling terminates the worker and starts a new one.
+- The whole signal sits in the WASM heap. A 15-minute song is about 160 MB plus Essentia's internal copies; this is checked in the benchmark (§9.2).
+
+**Fallback path, triggered only by the benchmark gate (§9.2):** a neural model (e.g. *Beat This!*) exported to ONNX and run with ONNX Runtime Web, implemented as another `BeatEngine`. It would also provide real downbeats.
+
+### 6.5 Rendering and playback
+- **Export:** clicks are mixed straight into Float32 buffers at sample positions, so no OfflineAudioContext is needed. Rendering is deterministic and works in 10 s chunks that stream into the encoder.
+- **Playback:** the AudioWorklet reads the music from a ring buffer that a worker fills with time-stretched audio. The click is synthesized inside the worklet from the BeatMap scaled by `1/speed`, so the click stays sample-accurate however much the stretch latency varies. The stretch latency is compensated for when computing the playhead.
+- **Mix bus:** music gain, click gain, split-stereo routing, and a final peak limiter.
+
+## 7. Data model
+
+```ts
+interface Session {
+  id: string;
+  title: string;
+  audioRef: string;            // OPFS path
+  createdAt: number; openedAt: number;
+  beatMap: BeatMap;
+  click: ClickSettings;
+  practice: PracticeSettings;
+  export: ExportSettings;
+}
+
+interface BeatMap {
+  version: 1;
+  sourceSampleRate: number;
+  duration: number;            // seconds
+  mode: "fixed" | "follow";
+  suggestedMode: "fixed" | "follow";
+  engine: string;              // BeatEngine id, e.g. "essentia-multifeature"
+  globalBpm: number;
+  bpmCandidates: { bpm: number; score: number }[];
+  sections: {
+    start: number;             // seconds
+    meter: { num: number; den: number } | null;   // null = beats only (FR-A7)
+    bpm?: number;              // fixed mode
+    offset?: number;           // fixed mode phase, seconds
+  }[];
+  beats: { t: number; barPos: number | null; confidence?: number; userEdited?: boolean }[]; // barPos null when beats only
+  offsetMs: number;            // global nudge
+  confidence: number;          // 0..1, beat tracking
+  meterConfidence: number;     // 0..1, downbeat/meter heuristic (FR-A3)
+}
+
+interface ClickSettings {
+  sound: "woodblock" | "beep" | "sidestick" | "cowbell";
+  levels: { downbeat: number; beat: number; subdivision: number }; // dB
+  subdivision: 1 | 2 | 3 | 4;
+  accentDownbeat: boolean;     // FR-C5; default from meterConfidence
+}
+
+interface PracticeSettings {
+  loop?: { start: number; end: number };   // seconds, usually bar-snapped
+  speed: number;                           // 0.5 – 1.25
+  countInBars: 0 | 1 | 2;
+}
+
+interface ExportSettings {
+  mode: "click" | "mix" | "split";
+  splitClickSide?: "L" | "R";
+  musicGainDb: number; clickGainDb: number;
+  format: "wav16" | "wav24" | "mp3";
+  mp3Kbps?: 128 | 192 | 256 | 320;
+  range: "full" | "loop";
+  applySpeed: boolean;                     // [Q11]
+  sampleRate: "source" | 44100 | 48000;
+  extras: ("midi" | "csv" | "audacity" | "json")[];
+}
+```
+
+## 8. UI (sketch)
+
+1. **Home:** "Open file" or drop zone, and the session list.
+2. **Analyze:** progress bar, cancel.
+3. **Main screen (editor and practice):**
+   - Waveform with a bar ruler, beat markers and the loop region.
+   - Transport: play, loop on/off, speed slider, count-in.
+   - Tempo panel: BPM with ×½ and ×2 chips, Fixed/Follow toggle with the suggestion shown, meter, offset nudge.
+   - Edit mode toggle: beat drag, add or delete, section split.
+   - Click panel: sound, **downbeat accent switch**, levels, subdivision.
+4. **Export sheet:** mode, format, range, speed, extras, then Save or Share.
+
+Mobile-first layout, dark theme, large touch targets for use at the drum kit.
+
+## 9. Evaluation and benchmark
+
+### 9.1 Metrics and data
+- **Metrics:** beat F-measure (±70 ms), CMLt/AMLt; tempo Acc1 (±4%) and Acc2 (octave errors allowed); downbeat F-measure. Use `mir_eval` definitions.
+- **Public data:** Ballroom, GTZAN-Rhythm, Hainsworth and SMC (SMC is deliberately hard: expressive, classical, rubato). Used locally only.
+- **Personal set:** ~40 songs you actually play. Ground truth comes from correcting Pulse's output in the editor and exporting it as JSON, so the editor doubles as the annotation tool. The audio stays local in `bench/personal/`, which is gitignored and never committed.
+  - **Target mix:**
+
+    | Slice | Share | Why |
+    |---|---|---|
+    | Metal: groove, death, deathcore | ~35% | Dense, distorted mixes; double bass; blast beats; half-time breakdowns. The hardest case for an onset-based tracker |
+    | Rock / britrock / indie | ~30% | Live-feel drums, often recorded without a click, so they test Follow mode |
+    | Punk | ~15% | Fast tempos (FR-A8), where octave errors are likely |
+    | Prog / odd meter / tempo changes | ~20% | Meter changes and tempo sections. Tests beats-only and auto-sections |
+
+  - **Seed songs:**
+
+    | Song | Slice | What it stresses |
+    |---|---|---|
+    | Lamb of God – *Laid to Rest* | groove metal | Dense mix, double bass, riff-driven downbeats |
+    | Lamb of God – *Ruin* | groove metal | Same, plus feel changes |
+    | Protest the Hero – *Bloodmeat* | prog / technical metal | Frequent meter and tempo changes: the worst case for meter detection and the beats-only fallback |
+    | Arctic Monkeys – *Still Take You Home* | indie / britrock | Fast, driving, live-feel drums |
+    | Death From Above – *Nomad* | dance-punk / noise rock | Drums plus distorted bass only, no guitar, so harmonic cues are weaker |
+    | Metallica – *Master of Puppets* | thrash | Long song, meter changes in the riffs, slower clean middle section, no click: tests tempo sections and Follow mode |
+
+  - **Annotation rule:** the reference beat is **the pulse you would want the click on** (the quarter note you count). Half-time passages are annotated at whatever level you want to practice with, and that choice is noted per song. Meter-change passages may be annotated beats-only.
+- **Regression gate:** after the decision, CI runs the chosen engine on a fixed subset and fails if accuracy drops by more than 1 pp.
+
+### 9.2 Prototype benchmark and engine decision gate
+The benchmark runs once the end-to-end prototype works (import → Essentia → click → playback → export).
+
+**Harness**
+- **Accuracy:** a Node script runs the *same* worker code (Essentia.js + Pulse post-processing) over the datasets and writes JSON. A Python script scores it with `mir_eval` and produces a report broken down by dataset and genre. It compares `multifeature` and `degara`.
+- **Speed and memory:** a hidden `/bench` page in the app analyzes fixed test files (1, 4, 8 and 15 minutes). It is run in the **APK on the Pixel 6 Pro**, and the results are read with `chrome://inspect`. It records the time per stage, peak WASM heap and JS heap, and the export time at 100% and 75% speed.
+
+**Gate (Essentia passes if all hold)**
+
+| Criterion | Threshold |
+|---|---|
+| Beat F-measure: Ballroom + GTZAN | ≥ 0.85 |
+| Beat F-measure: personal set | ≥ 0.85 |
+| Tempo Acc2: all sets except SMC | ≥ 95% |
+| Downbeat F-measure (heuristic): personal set | ≥ 0.60 |
+| Usability: personal set songs that are right as-is or after ≤ 1 global fix | ≥ 90% |
+| 4-minute analysis on the Pixel 6 Pro | ≤ 15 s |
+| 15-minute song on the Pixel 6 Pro | completes, peak memory < 600 MB |
+
+SMC is reported but not gated. It shows how Follow mode copes with rubato.
+
+Personal-set results are also **reported per slice** (metal, rock/indie, punk, prog). The gate applies to the set as a whole, but a slice below 0.80 beat F gets its own investigation before an engine decision is made. Metal is the most likely place for Essentia to struggle, and the most likely reason to try ONNX.
+
+**Outcomes**
+
+| Result | Next step |
+|---|---|
+| All pass | Ship Essentia. Optimize opportunistically |
+| Accuracy passes, speed or memory fails | **Optimize first:** try `degara`, a SIMD Essentia build, analyzing in overlapping windows, and lower-cost post-processing features. Then re-benchmark |
+| Beats pass, downbeats fail | Improve the heuristic once. If it still fails, lean on the accent switch and the beats-only fallback (FR-C5, FR-A7) and tune the confidence threshold so that wrong meters fall back to beats-only. The ONNX spike for downbeats becomes optional, done only if the wrong accents bother you in practice |
+| Beat accuracy or Acc2 fails | **ONNX spike:** export the model, measure it the same way, and adopt it if it passes |
+
+## 10. Dependencies
+
+| Component | Role | License |
+|---|---|---|
+| Svelte 5 + Vite | UI and build | MIT |
+| Essentia.js | v1 beat engine | AGPL-3.0 (OK for personal use) |
+| Signalsmith Stretch / Rubber Band | time-stretch (playback and practice-speed export) | MIT / GPL |
+| LAME (WASM) | MP3 | LGPL |
+| Capacitor | Android shell | MIT |
+| ONNX Runtime Web + model | **only if the gate fails** | MIT / per model |
+| mir_eval (Python, dev only) | scoring | MIT |
+| Click samples | self-made or CC0 | — |
+
+## 11. Risks
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| Essentia beat accuracy too low on your music | Wrong click | Benchmark gate → ONNX path (§9.2) |
+| Downbeat heuristic is weak | Accents on the wrong beat | One-tap downbeat shift and meter change; ONNX for downbeats if the gate fails |
+| Essentia takes whole-signal input, so long songs use a lot of memory | Crash or slowness on 15-minute songs | Measured in the benchmark. Windowed analysis if needed |
+| Time-stretch CPU load causes dropouts on the Pixel 6 Pro | Playback glitches at < 100% speed | Bigger worklet buffers, stretch in a worker ahead of the playhead, lower-quality preset on mobile |
+| Click and music drift apart at reduced speed | Wrong practice feel | Click scheduled in the worklet from the BeatMap with latency compensation; automated sync test |
+| Octave errors (½ or 2× tempo) | Wrong click | Candidate chips, tap-tempo hint, raised `maxTempo` (FR-A8) |
+| Dense metal mixes (distorted guitars, double bass, blasts) blur onsets | Beat accuracy drops in your main genre | Per-slice reporting; pulse-level consistency (FR-A9); ONNX branch if the metal slice fails |
+| The tracker jumps between half time and double time within a song | Click flips speed mid-song | FR-A9 normalization plus range ×½ / ×2 |
+| Codec gaps (e.g. AAC in Firefox on Linux) | Import fails | Clear error message; ffmpeg.wasm in v2 |
+| OPFS quota on Android | Sessions can't be saved | Show usage, allow saving without audio (relink the file on open) |
+
+## 12. Decisions and open questions
+
+| ID | Topic | Decision / default | Status |
+|----|-------|--------------------|--------|
+| D1 | ffmpeg.wasm and video import | Not in v1 | **decided** |
+| D2 | Tempo modes | Fixed + Follow, auto-suggest | **decided** |
+| D3 | Export formats | WAV, MP3, MIDI, CSV, Audacity labels, JSON | **decided** |
+| D4 | Platform | PWA + Capacitor APK, one TS codebase | **decided** |
+| D5 | Beat engine | Essentia.js end-to-end → benchmark gate → optimize or ONNX | **decided** |
+| D6 | Time-stretch library | Signalsmith Stretch (compare with Rubber Band on the Pixel 6 Pro) | proposed |
+| D7 | UI framework | Svelte 5 | **decided** |
+| D8 | Downbeat accent | Switchable; default from meter confidence; beats-only fallback | **decided** |
+| Q1 | Primary user | Practicing drummer or musician | **decided** |
+| Q3 | Distribution | Personal use | **decided** |
+| Q5 | Editing depth | Global + per-beat + sections | **decided** |
+| Q6 | Live microphone mode | v2 | **decided** |
+| Q7/Q8 | Length and sessions | ≤ 15 min, saved sessions | **decided** |
+| Q10 | Genres / personal test songs | Rock, metal (groove/death/deathcore), indie, britrock, punk; seed songs in §9.1 | **decided** |
+| Q14 | Half-time breakdowns: click level by default | Keep the song's main pulse; one tap to halve a range | **decided** |
+| Q11 | Export at practice speed | Yes (FR-X5) | **decided** |
+| Q12 | Reference device | Google Pixel 6 Pro | **decided** |
+| Q13 | Gate thresholds (§9.2) | As proposed | **decided** |
