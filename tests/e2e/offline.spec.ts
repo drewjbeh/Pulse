@@ -1,4 +1,5 @@
-import { expect, test, type BrowserContext, type Page } from '@playwright/test'
+import { expect, test } from '@playwright/test'
+import { serviceWorkerReady, trackForeignRequests } from './helpers'
 
 /**
  * SPEC NFR-1 / NFR-2: Pulse never talks to another origin, and works offline once installed.
@@ -7,33 +8,13 @@ import { expect, test, type BrowserContext, type Page } from '@playwright/test'
  * blob: workers and worklets), not URL-loaded workers or the service worker.
  */
 
-/**
- * Records every request whose origin differs from the app's. Listens on the context, not the page,
- * so requests from workers and (in Chromium) the service worker are included.
- */
-function trackForeignRequests(context: BrowserContext, appOrigin: string): string[] {
-  const foreign: string[] = []
-  context.on('request', (request) => {
-    if (new URL(request.url()).origin !== appOrigin) foreign.push(request.url())
-  })
-  return foreign
-}
-
-/** Resolves once the service worker is active, i.e. after its install step precached the app. */
-async function serviceWorkerReady(page: Page): Promise<void> {
-  await page.evaluate(async () => {
-    await navigator.serviceWorker.ready
-  })
-}
-
 test('loads without requesting any other origin', async ({
   page,
   context,
   baseURL,
   browserName,
 }) => {
-  const foreign = trackForeignRequests(context, new URL(baseURL!).origin)
-  page.on('websocket', (socket) => foreign.push(socket.url()))
+  const foreign = trackForeignRequests(context, page, new URL(baseURL!).origin)
 
   await page.goto('/')
   await expect(page.getByRole('heading', { name: 'Pulse', level: 1 })).toBeVisible()

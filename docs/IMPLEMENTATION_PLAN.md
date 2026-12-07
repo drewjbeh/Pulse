@@ -55,7 +55,7 @@ Sizes are relative: S = a few sessions, M = about a week of focused work, L = mo
 
 | Spike | Question | Pass criterion |
 |---|---|---|
-| S1 Essentia.js | Does `essentia.js` load in a Vite-bundled module worker, in the browser and in the APK WebView? Does it expose `RhythmExtractor2013` (multifeature and degara)? How long does a 4-minute song take on the Pixel? What is the highest `maxTempo` it accepts (FR-A8)? | Works in both. First timing recorded (an early read on the gate). Tempo ceiling known |
+| S1 Essentia.js | Does `essentia.js` load in a Vite-bundled module worker, in the browser and in the APK WebView? Does it expose `RhythmExtractor2013` (multifeature and degara)? How long does a 4-minute song take on the Pixel? What is the highest `maxTempo` it accepts (FR-A8)? | ✅ **Answered 2026-12-07:** works in Chromium, WebKit and the APK. Offline analysis is verified by e2e in Chromium; the APK serves its files locally; WebKit offline is not tested. A 4-minute song takes 10.9 s on the Pixel (multifeature) or 1.8 s (degara). `maxTempo` accepts up to 250, but Essentia can't track a pulse above about 200 BPM, and with the default range it counts drums at half tempo from about 165 BPM. Pulse doubles them (FR-A8). **Open for M2:** multifeature needs 1.08 GB for a 15-minute song, against a 600 MB limit. See `docs/spikes/2026-12-07-s1-essentia.md` |
 | S2 Time-stretch | Signalsmith Stretch vs Rubber Band (WASM): quality at 50–75% speed, CPU use on the Pixel inside an AudioWorklet. CSP traps (from the scaffold review): Signalsmith loads its worklet from a blob: URL by default, so set `SignalsmithStretch.moduleUrl` to a same-origin `?url` import. Rubber Band's embind code calls `new Function`, which only shows up later as a `processorerror` and then silence. Run the comparison from a separate spike page with its own CSP and listen for `processorerror`. Shipping Rubber Band would mean adding `'unsafe-eval'` | No dropouts at 50% on the Pixel. **Decides D6** |
 | S3 Threading model | Is `crossOriginIsolated` (needed for SharedArrayBuffer) available in the Capacitor WebView? | ✅ **Answered 2026-12-07: no.** The Pixel reports `crossOriginIsolated = false`, and Capacitor 9.1's local server has no setting for COOP/COEP headers. Stretching runs **in the worklet** (SPEC §6.5). See `docs/spikes/2026-12-07-pixel-6-pro-system-check.md` |
 | S4 Codec matrix | WAV, MP3, M4A, OGG, Opus, FLAC and AIFF × Chrome desktop, Firefox, Safari and the Pixel WebView | Matrix recorded. Error messages planned for the gaps |
@@ -70,7 +70,7 @@ Sizes are relative: S = a few sessions, M = about a week of focused work, L = mo
 Goal: on desktop and the Pixel, *open a song → get a click → hear it → export a WAV*. The UI is basic.
 
 - **Import:** file picker → `decodeAudioData` in the main thread, with a WebCodecs fallback → transfer to a worker → downmix and **resample to 44.1 kHz mono** for analysis.
-- **Analysis worker:** `EssentiaEngine` implements `BeatEngine`. Post-processing produces the BeatMap:
+- **Analysis worker:** `EssentiaEngine` implements `BeatEngine` (done in S1). The app terminates the worker after each analysis, because the WASM heap never shrinks (S1). Post-processing produces the BeatMap:
   - tempo candidates from Essentia's estimates;
   - **pulse-level consistency** (FR-A9);
   - **Fixed-grid fit** (least squares) with **tempo change points**, and **mode suggestion**;
@@ -93,12 +93,13 @@ Goal: on desktop and the Pixel, *open a song → get a click → hear it → exp
 - `bench/datasets/`: scripts that fetch and arrange Ballroom, GTZAN-Rhythm, Hainsworth and SMC (audio plus annotations), local only and gitignored.
 - `bench/run.ts`: Node runner that uses the **same `core/analysis` code** as the worker → `results/<engine>/<track>.json`. It runs both `multifeature` and `degara`.
 - `bench/score.py` (venv, `mir_eval`): beat F, CMLt/AMLt, Acc1/Acc2, downbeat F → a Markdown report broken down by dataset and genre, saved to `docs/bench/`.
-- `/bench` page in the app: analyzes fixed 1-, 4-, 8- and 15-minute files. It logs per-stage timings and peak heap. Run it in the APK on the Pixel.
+- `bench.html` in the app (started in S1): analyzes synthetic 1-, 4-, 8- and 15-minute tracks and chosen files. It logs per-stage timings and peak heap. Run it in the APK on the Pixel. Extend it with the post-processing stages and real files.
+- **Comparisons:** `multifeature` vs `degara` on real music, and `maxTempo` 208 vs 250 (S1 found no benefit from 250 on synthetic drums). Also check the ×2 midpoint doubling on fast songs from about 165 BPM, and whether a cue such as onset density can tell when to suggest it (FR-A8).
 - **Gate A:** beat F ≥ 0.85 (Ballroom + GTZAN), Acc2 ≥ 95%, 4-minute analysis ≤ 15 s, 15-minute song completes in < 600 MB.
 
 **Branches**
 - **Pass:** continue to M3.
-- **Speed or memory fails:** optimization loop (degara, windowed analysis, a SIMD build of Essentia), then re-run.
+- **Speed or memory fails:** optimization loop (windowed analysis, degara for long songs, a SIMD build of Essentia), then re-run. S1 already shows the memory check failing for multifeature: 1.08 GB for 15 minutes. Windowed analysis comes first; measure how much accuracy it loses at the window seams.
 - **Accuracy fails:** **M2b ONNX spike** (export *Beat This!*, add an `OnnxEngine`, re-benchmark). This adds roughly an M-size milestone.
 
 ---
@@ -190,7 +191,7 @@ The critical path is M0 → M1 → M2. They answer the two big unknowns (Essenti
 | Accuracy | bench (Node + mir_eval) | Gates A and B, then a regression check (fails if accuracy drops by more than 1 pp) |
 | Audio sync | Offline worklet render + onset cross-correlation | Click-to-music error ≤ 5 ms at every speed |
 | E2E | Playwright (Chromium, Firefox, WebKit) | Import → analyze → edit → export flows; offline (no external requests) |
-| Device | Manual checklist + `/bench` on the Pixel | Per milestone exit |
+| Device | Manual checklist + `bench.html` on the Pixel (`https://localhost/bench.html` in the APK) | Per milestone exit |
 
 ## 5. What I need from you
 
@@ -206,7 +207,7 @@ The critical path is M0 → M1 → M2. They answer the two big unknowns (Essenti
 
 | Risk | Effect on the plan |
 |---|---|
-| essentia.js is old (last release 2021) and may not bundle cleanly with Vite or run in module workers | S1 finds out early. Fallback: load it as a classic worker with `importScripts` |
+| essentia.js is old (last release 2021) and may not bundle cleanly with Vite or run in module workers | ✅ Resolved by S1: it works as a URL-loaded module worker in the browser and the APK. Its memory use on long songs is the remaining risk (M2) |
 | Time-stretch WASM quality or CPU use is not good enough on the Pixel | S2 compares two libraries. Last resort: a lower-quality mobile preset |
 | SharedArrayBuffer is unavailable in the WebView | S3. Stretching in the worklet avoids the need for it |
 | Gate A fails on accuracy | Adds M2b (~1 M) before M3 |

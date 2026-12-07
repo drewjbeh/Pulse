@@ -17,7 +17,12 @@ export interface AnalyzeOptions {
   signal: AbortSignal
 }
 
-/** Engine output before Pulse post-processing (tempo candidates, downbeats, grid fit). */
+/**
+ * Engine output before Pulse post-processing (tempo candidates, downbeats, grid fit).
+ * When the engine finds no tempo (silent input, input too short to track, or a result outside the
+ * requested range, as with a hint that excludes every tempo it can track), `beats` and
+ * `bpmCandidates` are empty, `bpm` is 0 and `confidence` is 0.
+ */
 export interface RawBeats {
   /** Beat times, seconds. */
   beats: number[]

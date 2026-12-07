@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <!--
+      Offline by design (SPEC NFR-1): no third-party origins anywhere.
+      'wasm-unsafe-eval' lets WebAssembly compile; 'unsafe-inline' styles are needed by Svelte/Vite.
+      Scope: this <meta> CSP covers the document, blob: workers and AudioWorklets (which inherit it),
+      but NOT workers loaded from URLs or the service worker; tests/e2e/offline.spec.ts and
+      analysis.spec.ts (the analysis worker) guard those.
+      Consequences for later milestones:
+      - AudioWorklet modules must be same-origin URLs (blob:/data: modules are blocked), e.g.
+        Signalsmith Stretch needs `SignalsmithStretch.moduleUrl` set to a Vite `?url` import.
+      - Emscripten/embind code that calls new Function (Essentia.js, Rubber Band) is blocked in
+        worklets and blob: workers: run it in URL-loaded workers, or add 'unsafe-eval' deliberately.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'"
+    />
+    <meta
+      name="description"
+      content="Pulse benchmark page (spike S1, M2 gate). Not linked from the app."
+    />
+    <title>Pulse benchmark</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/bench/main.ts"></script>
+  </body>
+</html>

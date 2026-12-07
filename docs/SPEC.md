@@ -1,11 +1,17 @@
 # Pulse — Technical Specification
 
-**Status:** v0.6 · 2026-12-07 · ready for implementation; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
+**Status:** v0.7 · 2026-12-07 · ready for implementation; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
 **Scope:** Offline smart metronome for practicing musicians. It detects tempo, beats and downbeats in an audio file, builds a click track that follows them, lets you practice with it (loop, slow down, count-in), and exports the click alone or mixed with the original audio.
 
 > Items tagged **[D#]** are confirmed decisions; **[Q#]** are still open. See §12.
 
 ### Changelog
+- **v0.7:** Changes from spike S1 (Essentia.js on desktop and the Pixel 6 Pro; see `docs/spikes/2026-12-07-s1-essentia.md`):
+  - fast tempos are reached by doubling Essentia's half-tempo beats, not by raising `maxTempo`. With the default range Essentia counts drums at half tempo from about 165 BPM, and nothing tracks a pulse above about 200 BPM (FR-A8);
+  - the tap-tempo hint targets half the tapped tempo above 200 BPM (FR-A6);
+  - Essentia's parameter limits (including a 20 BPM minimum range), and a "no tempo" result for silence and degenerate output (§6.4);
+  - the memory finding: multifeature needs about 1.08 GB for a 15-minute song, so it fails NFR-6 until M2's optimization. The worker is terminated after each analysis (§6.4). NFR-6's MB are decimal (10⁶ bytes);
+  - an early read on the speed and memory gate (§9.2).
 - **v0.6:** Changes from the M0 scaffold review and the first Pixel 6 Pro run:
   - NFR-1 now states what the CSP covers, and that the e2e test enforces the rest;
   - the accessibility requirement is back (NFR-10);
@@ -73,8 +79,13 @@
   - MIDI export writes no time-signature event, so DAWs assume 4/4, and the CSV `bar` column is left empty.
 - **FR-A4** Offer **alternative tempo candidates** (×½, ×2, ×⅔, ×3⁄2) as one-tap fixes.
 - **FR-A5** Analysis runs in a Web Worker and shows its current stage. It can be cancelled (the worker is terminated).
-- **FR-A6** Optional tap-tempo hint: re-analyze with the tempo range narrowed to ±15% of the tapped BPM.
-- **FR-A8** **Tempo range 40–260 BPM** at the counted (quarter-note) pulse. Fast punk, thrash and blast-beat passages can exceed Essentia's default upper limit of 208 BPM. Raise `maxTempo` as far as the algorithm allows (checked in spike S1). Above that limit, Pulse shows the half-tempo result with a prominent ×2 chip.
+- **FR-A6** Optional tap-tempo hint: re-analyze with the tempo range narrowed to ±15% of the tapped BPM. Essentia follows such a hint directly up to 200 BPM (spike S1). Above 200 BPM it can't track the tapped tempo at all (FR-A8), so the hint narrows the range around half the tapped tempo, and Pulse doubles the result. Every range is widened to at least 20 BPM, Essentia's minimum (§6.4).
+- **FR-A8** **Tempo range 40–260 BPM** at the counted (quarter-note) pulse. Fast punk, thrash and blast-beat passages go beyond what Essentia tracks by default. Spike S1 found this on synthetic drums:
+  - with the default range of 40–208 BPM, Essentia mostly counts tempos from about 165 BPM at half tempo;
+  - a tap-tempo hint that raises `minTempo` tracks directly up to 200 BPM (FR-A6);
+  - above about 200 BPM nothing tracks directly. Raising `maxTempo` (it accepts up to 250) doesn't help, so it stays at Essentia's default of 208.
+
+  The half-tempo beats are exact, so **×2** works by inserting a beat midway between each pair of tracked beats, the same interpolation FR-A9 uses. From 165 to 260 BPM this restores every beat (F ≥ 0.99). A half-tempo result (about 82–130 BPM) looks like an ordinary song, and tempo alone can't tell a 90 BPM song from a 180 BPM one counted in half. So ×2 is always a one-tap candidate chip (FR-A4). M2 checks on real fast songs whether a cue such as onset density can make it the suggestion.
 - **FR-A9** **Pulse-level consistency.** Beat trackers tend to jump between metrical levels within a song, e.g. counting a half-time breakdown at half speed, or blast beats at double speed. After tracking, Pulse finds runs of beats where the interval suddenly changes by ×2 or ×½ (or ×3⁄2 / ×⅔) and re-expresses them at the song's dominant pulse level: beats are interpolated or dropped, never invented from nothing. Each change is kept as an *alternative* the user can accept for that range in one tap (FR-E3). Default: keep the dominant pulse throughout **[Q14 — decided]**.
 
 ### 4.3 Review and edit
@@ -127,7 +138,7 @@
 | NFR-3 | Analysis speed, 4-minute song | ≤ 5 s on a desktop (Apple M-series class), ≤ 15 s on the **Pixel 6 Pro** (APK WebView). |
 | NFR-4 | Export speed, 4-minute WAV mix at 100% | ≤ 3 s desktop, ≤ 8 s Pixel 6 Pro. At practice speed (stretching included): ≤ 15 s on the Pixel 6 Pro. |
 | NFR-5 | Playback | No dropouts at 50% speed with the click on the Pixel 6 Pro. Click-to-music sync error ≤ 5 ms. |
-| NFR-6 | Peak memory, 15-minute song | < 600 MB in the WebView: analyze a mono copy and render the export in chunks. |
+| NFR-6 | Peak memory, 15-minute song | < 600 MB (decimal, 10⁶ bytes) in the WebView: analyze a mono copy and render the export in chunks. |
 | NFR-7 | Accuracy | Beat F-measure (±70 ms) ≥ 0.85; tempo Acc2 ≥ 95% on the evaluation set (§9). |
 | NFR-8 | Install size | App < 25 MB including the model. |
 | NFR-9 | Platforms | Desktop Chrome, Edge, Firefox and Safari 17+; Android 10+ with Chrome or WebView 120+ (APK). **Reference device: Google Pixel 6 Pro** (Tensor G1, 12 GB RAM). Every performance target is measured on it. |
@@ -182,7 +193,7 @@ File ─► Decode ─► Downmix + resample (mono analysis copy, 44.1 kHz, whic
 
 | Step | Source | Notes |
 |---|---|---|
-| Beats and global BPM | Essentia | Default method `multifeature`. Benchmark it against `degara`, which is faster but reports no confidence |
+| Beats and global BPM | Essentia | Default method `multifeature`, default range 40–208 BPM. Benchmark it against `degara`, which is about 6× faster and needs about 4.5× less memory, but reports no confidence (S1) |
 | Tempo candidates (×½, ×2, ×⅔, ×3⁄2) | Pulse | Scored from Essentia's `estimates` histogram and the beat-interval regularity |
 | **Downbeats and meter** | **Pulse heuristic** | Essentia has no downbeat tracker. For each meter M ∈ {2, 3, 4} and each phase p < M, score the beat-synchronous features on candidate downbeats against the other beats:
   - low-band energy (kick and bass). This feature is down-weighted automatically when the kick is on nearly every beat or subdivision, e.g. double-bass passages;
@@ -191,7 +202,7 @@ File ─► Decode ─► Downmix + resample (mono analysis copy, 44.1 kHz, whic
   - chroma change (harmony and riffs tend to change on downbeats).
   Feature weights are tuned on the personal set. The best (M, p) wins; 6/8 and 12/8 are set by hand. This is expected to be the weakest part, which is why one-tap downbeat shift and meter change exist |
 | Fixed-grid fit and mode suggestion | Pulse | Least-squares line through the beat times, with a tempo-deviation threshold (FR-A2) |
-| Tap-tempo hint | Pulse → Essentia | Narrows `minTempo` / `maxTempo` to ±15% of the tapped BPM and re-runs |
+| Tap-tempo hint | Pulse → Essentia | Narrows `minTempo` / `maxTempo` to ±15% of the tapped BPM (at least 20 BPM wide) and re-runs. Above 200 BPM it uses half the tapped BPM, then doubles (FR-A6) |
 | Pulse-level consistency (FR-A9) | Pulse | Detects ×2, ×½ and ×3⁄2 jumps in the beat intervals and normalizes them to the dominant level |
 | Tempo change points (FR-A2) | Pulse | Segments the beat intervals into piecewise-constant tempo sections for Fixed mode |
 
@@ -220,7 +231,10 @@ interface RawBeats {
 - Cancelling terminates the worker and starts a new one.
 - Essentia's Emscripten/embind glue generates code at runtime (`new Function`). The CSP forbids that in the document, blob: workers and worklets. So Essentia must run in a **URL-loaded module worker**: never an inline (`?worker&inline`) or blob: worker, and never on the main thread.
 - `degara` reports no confidence. When the engine returns `confidence: null`, Pulse computes `BeatMap.confidence` from beat-interval regularity.
-- The whole signal sits in the WASM heap. A 15-minute song is about 160 MB plus Essentia's internal copies; this is checked in the benchmark (§9.2).
+- `minTempo` accepts 40–180 and `maxTempo` 60–250, and `maxTempo − minTempo` must be at least 20. Values outside these limits, and NaN, throw a raw C++ exception (a number, not an `Error`) and leak WASM memory. So the engine first turns any request into an accepted range: non-finite bounds fall back to the defaults, narrow ranges are widened around their centre, and both ends are clamped.
+- On digital silence, and when a hint range excludes every tempo it can track, Essentia returns a degenerate tempo of about 738 BPM. The engine reports **no tempo** instead (empty beats, BPM 0, confidence 0). It does that for silent input (peak below −80 dBFS) and for any result more than 5% outside the requested range. The UI then says no beat was found.
+- The whole signal and Essentia's working buffers sit in the WASM heap. Multifeature needs about 70 MB per minute of audio: **1.08 GB for a 15-minute song**, which fails NFR-6. degara needs 238 MB (S1). M2 fixes this, preferably with windowed analysis (§9.2).
+- WASM memory never shrinks, so **the worker is terminated after each analysis**, and a new one is started for the next.
 
 **Fallback path, triggered only by the benchmark gate (§9.2):** a neural model (e.g. *Beat This!*) exported to ONNX and run with ONNX Runtime Web, implemented as another `BeatEngine`. It would also provide real downbeats.
 
@@ -338,7 +352,7 @@ The benchmark runs once the end-to-end prototype works (import → Essentia → 
 
 **Harness**
 - **Accuracy:** a Node script runs the *same* worker code (Essentia.js + Pulse post-processing) over the datasets and writes JSON. A Python script scores it with `mir_eval` and produces a report broken down by dataset and genre. It compares `multifeature` and `degara`.
-- **Speed and memory:** a hidden `/bench` page in the app analyzes fixed test files (1, 4, 8 and 15 minutes). It is run in the **APK on the Pixel 6 Pro**, and the results are read with `chrome://inspect`. It records the time per stage, peak WASM heap and JS heap, and the export time at 100% and 75% speed.
+- **Speed and memory:** a separate `bench.html` page in the app build analyzes synthetic tracks and chosen files (1, 4, 8 and 15 minutes). It exposes `window.__pulseBench` so Playwright and the WebView DevTools protocol can run it. It is run in the **APK on the Pixel 6 Pro**, and the results are read with `chrome://inspect`. It records the time per stage, peak WASM heap and JS heap, and the export time at 100% and 75% speed.
 
 **Gate (Essentia passes if all hold)**
 
@@ -354,6 +368,11 @@ The benchmark runs once the end-to-end prototype works (import → Essentia → 
 
 SMC is reported but not gated. It shows how Follow mode copes with rubato.
 
+**Early read from spike S1** (Essentia only, synthetic drums, Pixel 6 Pro):
+- 4-minute song: multifeature 10.9 s ✅, degara 1.8 s.
+- 15-minute song: completes ✅. Memory: multifeature 1.08 GB ❌, degara 238 MB ✅.
+- Desktop Chromium: 4-minute multifeature takes 4.96 s, right at NFR-3's 5 s, before any post-processing.
+
 Personal-set results are also **reported per slice** (metal, rock/indie, punk, prog). The gate applies to the set as a whole, but a slice below 0.80 beat F gets its own investigation before an engine decision is made. Metal is the most likely place for Essentia to struggle, and the most likely reason to try ONNX.
 
 **Outcomes**
@@ -361,7 +380,7 @@ Personal-set results are also **reported per slice** (metal, rock/indie, punk, p
 | Result | Next step |
 |---|---|
 | All pass | Ship Essentia. Optimize opportunistically |
-| Accuracy passes, speed or memory fails | **Optimize first:** try `degara`, a SIMD Essentia build, analyzing in overlapping windows, and lower-cost post-processing features. Then re-benchmark |
+| Accuracy passes, speed or memory fails | **Optimize first:** analyze in overlapping windows (the first choice for memory, after S1), try `degara` (at least for long songs), a SIMD Essentia build, and lower-cost post-processing features. Then re-benchmark |
 | Beats pass, downbeats fail | Improve the heuristic once. If it still fails, lean on the accent switch and the beats-only fallback (FR-C5, FR-A7) and tune the confidence threshold so that wrong meters fall back to beats-only. The ONNX spike for downbeats becomes optional, done only if the wrong accents bother you in practice |
 | Beat accuracy or Acc2 fails | **ONNX spike:** export the model, measure it the same way, and adopt it if it passes |
 
@@ -387,7 +406,7 @@ Personal-set results are also **reported per slice** (metal, rock/indie, punk, p
 | Essentia takes whole-signal input, so long songs use a lot of memory | Crash or slowness on 15-minute songs | Measured in the benchmark. Windowed analysis if needed |
 | Time-stretch CPU load causes dropouts on the Pixel 6 Pro | Playback glitches at < 100% speed | Bigger worklet buffers, stretch in a worker ahead of the playhead, lower-quality preset on mobile |
 | Click and music drift apart at reduced speed | Wrong practice feel | Click scheduled in the worklet from the BeatMap with latency compensation; automated sync test |
-| Octave errors (½ or 2× tempo) | Wrong click | Candidate chips, tap-tempo hint, raised `maxTempo` (FR-A8) |
+| Octave errors (½ or 2× tempo) | Wrong click | Candidate chips, tap-tempo hint, ×2 by midpoint interpolation for fast songs, which Essentia counts at half tempo from about 165 BPM (FR-A8) |
 | Dense metal mixes (distorted guitars, double bass, blasts) blur onsets | Beat accuracy drops in your main genre | Per-slice reporting; pulse-level consistency (FR-A9); ONNX branch if the metal slice fails |
 | The tracker jumps between half time and double time within a song | Click flips speed mid-song | FR-A9 normalization plus range ×½ / ×2 |
 | Codec gaps (e.g. AAC in Firefox on Linux) | Import fails | Clear error message; ffmpeg.wasm in v2 |
