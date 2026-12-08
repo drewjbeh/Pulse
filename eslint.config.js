@@ -19,6 +19,7 @@ export default defineConfig(
     'test-results/',
     'bench/datasets/data/',
     'bench/personal/',
+    'bench/codecs/',
     'bench/results/',
   ]),
   js.configs.recommended,

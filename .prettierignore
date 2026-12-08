@@ -8,4 +8,5 @@ pnpm-lock.yaml
 docs/
 bench/datasets/data/
 bench/personal/
+bench/codecs/
 bench/results/

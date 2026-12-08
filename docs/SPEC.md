@@ -1,11 +1,16 @@
 # Pulse — Technical Specification
 
-**Status:** v0.8 · 2026-12-08 · ready for implementation; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
+**Status:** v0.9 · 2026-12-08 · ready for implementation; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
 **Scope:** Offline smart metronome for practicing musicians. It detects tempo, beats and downbeats in an audio file, builds a click track that follows them, lets you practice with it (loop, slow down, count-in), and exports the click alone or mixed with the original audio.
 
 > Items tagged **[D#]** are confirmed decisions; **[Q#]** are still open. See §12.
 
 ### Changelog
+- **v0.9:** Changes from spike S4 (codec matrix on desktop Chrome, WebKit and the Pixel 6 Pro; see `docs/spikes/2026-12-08-s4-codecs.md`):
+  - all FR-I2 formats decode everywhere except AIFF (Chrome, WebView, Firefox) and ALAC (all but Safari). Pulse reads WAV and AIFF itself; ALAC gets a named error; every error names the format from Pulse's own sniffing, because the platforms only say `EncodingError` (FR-I2);
+  - `decodeAudioData` of a 15-minute file peaks at +640 to +1 480 MB on the Pixel, which fails NFR-6. Long files get a streaming decode, WebCodecs plus a demuxer, proposed as D9 and decided in M1 (§6.3, §12);
+  - the length limit is checked before decoding and again after; a decode that comes back short or never finishes is reported (FR-I3, §6.3);
+  - new risks: WebKit decodes long AAC files in roughly quadratic time; decoder timing offsets affect beat-data exports (§11).
 - **v0.8:** Changes from spike S2 (time-stretch on desktop and the Pixel 6 Pro; see `docs/spikes/2026-12-08-s2-time-stretch.md`):
   - **D6 decided: Rubber Band R2** (rubberband-wasm, GPL) in our own AudioWorklet processor. The user's listening test preferred it clearly, especially at 50%. Signalsmith Stretch is the fallback (§6.2, §12);
   - the same processor synthesizes the click; practice playback uses the `'playback'` latency setting; Rubber Band is primed step by step during a lead-in (§6.5);
@@ -67,8 +72,8 @@
 
 ### 4.1 Import
 - **FR-I1** Import with a file picker, drag-and-drop (desktop), or the Android "Open with Pulse" / share target (APK).
-- **FR-I2** Formats: **WAV, MP3, AAC/M4A, OGG Vorbis, Opus, FLAC, AIFF**. These are decoded by the platform: Web Audio `decodeAudioData`, with WebCodecs as a fallback. Supported formats are tested on each platform. An unsupported file shows a clear error that names the format.
-- **FR-I3** Maximum length **15 minutes**. Longer files are rejected with a message.
+- **FR-I2** Formats: **WAV, MP3, AAC/M4A, OGG Vorbis, Opus, FLAC, AIFF**. Compressed formats are decoded by the platform (§6.3); Pulse parses WAV and AIFF/AIFF-C itself, because Chrome and the WebView can't decode AIFF (S4). ALAC (Apple Lossless in M4A) is accepted only where the platform decodes it (Safari). Supported formats are tested on each platform (`scripts/codec-matrix/`). An unsupported or broken file shows a clear error that names the format, which Pulse recognizes from the file's first bytes: the platforms report every failure as the same `EncodingError`.
+- **FR-I3** Maximum length **15 minutes**. Longer files are rejected with a message before decoding (from the file header or an `<audio>` element's metadata), and the decoded length is checked again afterwards.
 - **FR-I4** Show the file's metadata (duration, sample rate, channels) and a waveform overview.
 
 ### 4.2 Analysis
@@ -191,6 +196,12 @@ File ─► Decode ─► Downmix + resample (mono analysis copy, 44.1 kHz, whic
                                          ▼
                                WAV / MP3 encoder + MIDI / CSV / labels / JSON
 ```
+
+**Decoding (S4, D9 proposed).** `decodeAudioData` returns the whole song as 32-bit float stereo at the context rate, and on the Pixel its peak for a 15-minute file is 640–1 480 MB above the page's baseline. AAC and 96 kHz files are the worst. That breaks NFR-6 before analysis even starts. So:
+- **Long files** (proposed threshold: over about 5 minutes, or per format, settled in M1; S4: M4A crosses 600 MB at about 5.5 minutes, MP3/FLAC/Opus at about 9–10) are decoded in chunks: WebCodecs `AudioDecoder` fed by a demuxer (Mediabunny, or our own parsers for MP3/ADTS/Ogg/FLAC). PCM (WAV, AIFF) needs no decoder. Each chunk is downmixed and resampled into the mono 44.1 kHz analysis copy and appended to the 16-bit stereo playback copy, so the float stereo buffer never exists. The chunked path must trim encoder delay and padding exactly as `decodeAudioData` does (LAME tag, MP4 edit list, Opus pre-skip), verified to the sample with the S4 fixtures.
+- **Short files**, and formats a platform's WebCodecs lacks (Vorbis and FLAC in WebKit), use `decodeAudioData`.
+- **Checks after decoding:** Chromium resolves `decodeAudioData` with whatever it decoded before an error, so a result more than 1% shorter than the expected length is reported as truncated. A decode that hasn't finished after a time limit fails with a message (a Firefox report).
+- **Timing:** analysis and playback use the same decoded samples, so decoder offsets never move the click against the music. They only shift exported beat data against another program's decode of the same file. Usually 0 (the seed songs are exact everywhere); up to ±26 ms in some cases: MP3s without a gapless header and HE-AAC in Chromium (HE-AAC matches ffmpeg, not Apple), some ffmpeg-made MP3s and mono MP3s in WebKit, raw ADTS in both, and Vorbis −2.9 ms in WebKit (S4).
 
 ### 6.4 Beat-tracking engine **[D5 — decided: Essentia.js first]**
 
@@ -402,6 +413,7 @@ Personal-set results are also **reported per slice** (metal, rock/indie, punk, p
 | Essentia.js | v1 beat engine | AGPL-3.0 (OK for personal use) |
 | Rubber Band (rubberband-wasm) | time-stretch (playback and practice-speed export) | GPL |
 | LAME (WASM) | MP3 | LGPL |
+| Mediabunny (candidate, M1) | demuxing for the streaming decode (D9) | MPL-2.0 |
 | Capacitor | Android shell | MIT |
 | ONNX Runtime Web + model | **only if the gate fails** | MIT / per model |
 | mir_eval (Python, dev only) | scoring | MIT |
@@ -421,7 +433,10 @@ Personal-set results are also **reported per slice** (metal, rock/indie, punk, p
 | Octave errors (½ or 2× tempo) | Wrong click | Candidate chips, tap-tempo hint, ×2 by midpoint interpolation for fast songs, which Essentia counts at half tempo from about 165 BPM (FR-A8) |
 | Dense metal mixes (distorted guitars, double bass, blasts) blur onsets | Beat accuracy drops in your main genre | Per-slice reporting; pulse-level consistency (FR-A9); ONNX branch if the metal slice fails |
 | The tracker jumps between half time and double time within a song | Click flips speed mid-song | FR-A9 normalization plus range ×½ / ×2 |
-| Codec gaps (e.g. AAC in Firefox on Linux) | Import fails | Clear error message; ffmpeg.wasm in v2 |
+| Codec gaps (S4: AIFF in Chrome/WebView/Firefox, ALAC everywhere but Safari, AAC in Firefox on Linux) | Import fails | Pulse parses WAV/AIFF itself; errors name the format from Pulse's own sniffing; ffmpeg.wasm in v2 |
+| Decoding a long song with `decodeAudioData` takes too much memory (S4: +640 to +1 480 MB on the Pixel for 15 minutes) | Crash or NFR-6 failure on long songs | Streaming decode for long files (D9, §6.3), measured on the Pixel in M1 |
+| WebKit decodes AAC in roughly quadratic time (S4: about 73 s for 15 minutes on an M-series Mac) | Long M4A imports hang in Safari | The streaming decode (WebKit's WebCodecs has AAC); until then a warning |
+| Decoders place sample 0 differently (S4: up to ±26 ms for some MP3s, HE-AAC and raw ADTS) | Exported beat data off against a DAW's decode | Document; correct known cases in the exports if needed (M5/M6) |
 | OPFS quota on Android | Sessions can't be saved | Show usage, allow saving without audio (relink the file on open) |
 
 ## 12. Decisions and open questions
@@ -436,6 +451,7 @@ Personal-set results are also **reported per slice** (metal, rock/indie, punk, p
 | D6 | Time-stretch library | Rubber Band R2 via rubberband-wasm in our own worklet; Signalsmith Stretch as fallback (S2) | **decided** |
 | D7 | UI framework | Svelte 5 | **decided** |
 | D8 | Downbeat accent | Switchable; default from meter confidence; beats-only fallback | **decided** |
+| D9 | Decode path | `decodeAudioData` for short files; streaming decode (WebCodecs + demuxer) for long ones; WAV/AIFF parsed by Pulse (S4) | **proposed**, decided in M1 on the Pixel |
 | Q1 | Primary user | Practicing drummer or musician | **decided** |
 | Q3 | Distribution | Personal use | **decided** |
 | Q5 | Editing depth | Global + per-beat + sections | **decided** |

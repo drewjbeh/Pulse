@@ -26,6 +26,7 @@ android/app/release/
 
 # benchmark data: copyrighted audio and large datasets stay local
 bench/personal/
+bench/codecs/
 bench/datasets/data/
 bench/results/
 bench/.venv/
