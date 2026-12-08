@@ -56,12 +56,12 @@ Sizes are relative: S = a few sessions, M = about a week of focused work, L = mo
 | Spike | Question | Pass criterion |
 |---|---|---|
 | S1 Essentia.js | Does `essentia.js` load in a Vite-bundled module worker, in the browser and in the APK WebView? Does it expose `RhythmExtractor2013` (multifeature and degara)? How long does a 4-minute song take on the Pixel? What is the highest `maxTempo` it accepts (FR-A8)? | ✅ **Answered 2026-12-07:** works in Chromium, WebKit and the APK. Offline analysis is verified by e2e in Chromium; the APK serves its files locally; WebKit offline is not tested. A 4-minute song takes 10.9 s on the Pixel (multifeature) or 1.8 s (degara). `maxTempo` accepts up to 250, but Essentia can't track a pulse above about 200 BPM, and with the default range it counts drums at half tempo from about 165 BPM. Pulse doubles them (FR-A8). **Open for M2:** multifeature needs 1.08 GB for a 15-minute song, against a 600 MB limit. See `docs/spikes/2026-12-07-s1-essentia.md` |
-| S2 Time-stretch | Signalsmith Stretch vs Rubber Band (WASM): quality at 50–75% speed, CPU use on the Pixel inside an AudioWorklet. CSP traps (from the scaffold review): Signalsmith loads its worklet from a blob: URL by default, so set `SignalsmithStretch.moduleUrl` to a same-origin `?url` import. Rubber Band's embind code calls `new Function`, which only shows up later as a `processorerror` and then silence. Run the comparison from a separate spike page with its own CSP and listen for `processorerror`. Shipping Rubber Band would mean adding `'unsafe-eval'` | No dropouts at 50% on the Pixel. **Decides D6** |
+| S2 Time-stretch | Signalsmith Stretch vs Rubber Band (WASM): quality at 50–75% speed, CPU use on the Pixel inside an AudioWorklet | ✅ **Answered 2026-12-08: D6 = Rubber Band R2.** Both libraries run under the unchanged CSP: Signalsmith via `SignalsmithStretch.moduleUrl`; Rubber Band via rubberband-wasm's C API, with no `'unsafe-eval'`. On the Pixel with `'playback'` buffers, Rubber Band R2 and Signalsmith play 50% and 75% without dropouts, apart from an early hiccup that was mostly Rubber Band's one-block priming (now spread out). Rubber Band sounded distinctly better in the listening test. R3 is too heavy for the phone. See `docs/spikes/2026-12-08-s2-time-stretch.md` |
 | S3 Threading model | Is `crossOriginIsolated` (needed for SharedArrayBuffer) available in the Capacitor WebView? | ✅ **Answered 2026-12-07: no.** The Pixel reports `crossOriginIsolated = false`, and Capacitor 9.1's local server has no setting for COOP/COEP headers. Stretching runs **in the worklet** (SPEC §6.5). See `docs/spikes/2026-12-07-pixel-6-pro-system-check.md` |
-| S4 Codec matrix | WAV, MP3, M4A, OGG, Opus, FLAC and AIFF × Chrome desktop, Firefox, Safari and the Pixel WebView | Matrix recorded. Error messages planned for the gaps |
-| S5 MP3 encoder | `wasm-media-encoders` (LAME) vs `lamejs`: speed in a worker on the Pixel | Pick one |
+| S4 Codec matrix | WAV, MP3, M4A, OGG, Opus, FLAC and AIFF × Chrome desktop, Firefox, Safari and the Pixel WebView. Plan: fixtures generated with ffmpeg (WAV 16/24/32-float/extensible, AIFF, MP3 CBR/VBR with ID3 and cover art, M4A AAC/ALAC, OGG Vorbis, Opus in Ogg and WebM, FLAC 16/24; mono and stereo; 44.1, 48 and 96 kHz). Each one is checked for decoding, duration, channels and the offset of a marker click. Browsers run in Playwright; the Pixel gets the bytes over DevTools. Decode time and memory for 4- and 15-minute files on the Pixel. `decodeAudioData` is the primary path; WebCodecs is not a drop-in fallback, because it needs a demuxer. AIFF may need our own parser | Matrix recorded. Error messages planned for the gaps |
+| S5 MP3 encoder | `wasm-media-encoders` 0.7 (LAME WASM) vs `@breezystack/lamejs` (pure JS): speed in a worker on the Pixel for 4- and 30-minute encodes at V2 VBR and 320 CBR. Decode the result back to measure the start offset, compared with the `lame` CLI. `wasm-media-encoders` probably writes no Xing/LAME gapless header, which shifts a click-only MP3 by about 25 ms: either write the header ourselves or recommend WAV for click-only exports | Pick one |
 
-**Exit:** the APK runs on the Pixel and works offline; D6 decided; spike notes written.
+**Exit:** the APK runs on the Pixel and works offline; D6 decided (✅ Rubber Band R2); spike notes written.
 
 ---
 
@@ -69,7 +69,7 @@ Sizes are relative: S = a few sessions, M = about a week of focused work, L = mo
 
 Goal: on desktop and the Pixel, *open a song → get a click → hear it → export a WAV*. The UI is basic.
 
-- **Import:** file picker → `decodeAudioData` in the main thread, with a WebCodecs fallback → transfer to a worker → downmix and **resample to 44.1 kHz mono** for analysis.
+- **Import:** file picker → `decodeAudioData` in the main thread, with fallbacks chosen in S4 (WebCodecs needs a demuxer, so it is not a drop-in fallback) → transfer to a worker → downmix and **resample to 44.1 kHz mono** for analysis.
 - **Analysis worker:** `EssentiaEngine` implements `BeatEngine` (done in S1). The app terminates the worker after each analysis, because the WASM heap never shrinks (S1). Post-processing produces the BeatMap:
   - tempo candidates from Essentia's estimates;
   - **pulse-level consistency** (FR-A9);
@@ -121,23 +121,27 @@ Goal: on desktop and the Pixel, *open a song → get a click → hear it → exp
 
 ### M4 — Practice playback engine · **M–L**
 
-- Replace playback v0 with the **AudioWorklet engine** (its architecture follows S3):
-  - the music is time-stretched with the D6 library at 50–125% speed;
-  - the **click is synthesized inside the worklet** from the BeatMap scaled by `1/speed`, never stretched;
-  - stretch latency is compensated in the playhead and the click scheduling.
+- Replace playback v0 with the **AudioWorklet engine** (its architecture follows S2 and S3; SPEC §6.5):
+  - one processor of our own, grown from the S2 spike's `rubberband.worklet.ts`. It stretches the music with **Rubber Band R2** at 50–125% speed, scheduled in context time;
+  - the **click is synthesized in the same processor** from the BeatMap scaled by `1/speed`, on the same frame count, never stretched;
+  - start and seek **prime Rubber Band in paced steps** (one feed every few render quanta) during a short lead-in. Loops wrap inside the input feed;
+  - the AudioContext uses `latencyHint: 'playback'` (S2: small buffers drop out on the Pixel);
+  - peak memory while moving a 15-minute song into the worklet stays under NFR-6. The song alone is 318–346 MB as floats; keep it as 16-bit, or copy and transfer one channel at a time;
+  - optionally offset Rubber Band's early onsets by speed (−7 ms at 50%), after checking it on real music.
+- **Start-up hiccup (S2):** retest the early dropout on the Pixel, screen kept on, with paced priming and the real pipeline. Log each start's longest priming step: pacing can't help a step longer than the device's headroom. If it persists, start the graph at the beginning of the count-in.
 - **Loop:** bar-snapped (beat-snapped when beats only), with seamless wraparound for both music and click.
 - **Count-in:** bars, or beats when beats only, at the current speed.
 - **Transport UI and shortcuts:** play/pause, loop, speed ±5%.
-- **Sync test:** render through the worklet offline, cross-correlate the click onsets against expected times; assert an error ≤ 5 ms at 50%, 75% and 100%.
+- **Sync test:** render through the worklet offline and assert the click onsets within ≤ 5 ms of their expected times at 50%, 75% and 100%. Hold the stretched music to the S2 bounds against the click (`src/core/audio/alignment.ts`, as in `tests/e2e/stretch.spec.ts`).
 
-**Exit:** no dropouts at 50% speed on the Pixel (NFR-5).
+**Exit:** no dropouts at 50% speed on the Pixel (NFR-5), measured with `AudioContext.playbackStats` underrun counters as in S2.
 
 ---
 
 ### M5 — Full export · **M**
 
 - **Chunked renderer** (10 s blocks) with mix gains, split-stereo routing and a peak limiter.
-- **Practice-speed export:** offline stretching in the export worker with the same library and settings as playback; click at `t / speed`; speed in the file name.
+- **Practice-speed export:** offline stretching in the export worker with the same library and settings as playback; click at `t / speed`; speed in the file name. S2 measured Rubber Band R2 at about 17.5× real time on the Pixel: a 4-minute song at 50% takes ~27 s, against NFR-4's 15 s. Measure Rubber Band directly in a worker first; if still too slow, stretch the song in two workers that overlap at the seam, or agree a relaxed NFR-4.
 - **Range:** full song or loop. Optional count-in pre-roll. Sample rate: source, 44.1 or 48 kHz.
 - **Formats:** WAV 16/24-bit, **MP3** (S5 choice; 128–320 kbps).
 - **Data exports:**
@@ -191,7 +195,7 @@ The critical path is M0 → M1 → M2. They answer the two big unknowns (Essenti
 | Accuracy | bench (Node + mir_eval) | Gates A and B, then a regression check (fails if accuracy drops by more than 1 pp) |
 | Audio sync | Offline worklet render + onset cross-correlation | Click-to-music error ≤ 5 ms at every speed |
 | E2E | Playwright (Chromium, Firefox, WebKit) | Import → analyze → edit → export flows; offline (no external requests) |
-| Device | Manual checklist + `bench.html` on the Pixel (`https://localhost/bench.html` in the APK) | Per milestone exit |
+| Device | Manual checklist, plus `bench.html` and `stretch.html` on the Pixel (`https://localhost/…` in the APK) | Per milestone exit |
 
 ## 5. What I need from you
 
@@ -208,7 +212,7 @@ The critical path is M0 → M1 → M2. They answer the two big unknowns (Essenti
 | Risk | Effect on the plan |
 |---|---|
 | essentia.js is old (last release 2021) and may not bundle cleanly with Vite or run in module workers | ✅ Resolved by S1: it works as a URL-loaded module worker in the browser and the APK. Its memory use on long songs is the remaining risk (M2) |
-| Time-stretch WASM quality or CPU use is not good enough on the Pixel | S2 compares two libraries. Last resort: a lower-quality mobile preset |
+| Time-stretch WASM quality or CPU use is not good enough on the Pixel | ✅ Resolved by S2: Rubber Band R2 sounds best and plays without dropouts with `'playback'` buffers. Open: the early start-up hiccup (M4) and practice-speed export time (M5) |
 | SharedArrayBuffer is unavailable in the WebView | S3. Stretching in the worklet avoids the need for it |
 | Gate A fails on accuracy | Adds M2b (~1 M) before M3 |
 | Android "Open with" needs custom native code | Contained to M7. The file picker works regardless |

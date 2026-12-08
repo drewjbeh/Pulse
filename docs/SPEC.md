@@ -1,11 +1,16 @@
 # Pulse — Technical Specification
 
-**Status:** v0.7 · 2026-12-07 · ready for implementation; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
+**Status:** v0.8 · 2026-12-08 · ready for implementation; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
 **Scope:** Offline smart metronome for practicing musicians. It detects tempo, beats and downbeats in an audio file, builds a click track that follows them, lets you practice with it (loop, slow down, count-in), and exports the click alone or mixed with the original audio.
 
 > Items tagged **[D#]** are confirmed decisions; **[Q#]** are still open. See §12.
 
 ### Changelog
+- **v0.8:** Changes from spike S2 (time-stretch on desktop and the Pixel 6 Pro; see `docs/spikes/2026-12-08-s2-time-stretch.md`):
+  - **D6 decided: Rubber Band R2** (rubberband-wasm, GPL) in our own AudioWorklet processor. The user's listening test preferred it clearly, especially at 50%. Signalsmith Stretch is the fallback (§6.2, §12);
+  - the same processor synthesizes the click; practice playback uses the `'playback'` latency setting; Rubber Band is primed step by step during a lead-in (§6.5);
+  - the song held in the worklet counts against NFR-6 (§6.5);
+  - new risks: practice-speed export misses NFR-4 with one worker, and a dropout early in playback was seen on the Pixel (§11).
 - **v0.7:** Changes from spike S1 (Essentia.js on desktop and the Pixel 6 Pro; see `docs/spikes/2026-12-07-s1-essentia.md`):
   - fast tempos are reached by doubling Essentia's half-tempo beats, not by raising `maxTempo`. With the default range Essentia counts drums at half tempo from about 165 BPM, and nothing tracks a pulse above about 200 BPM (FR-A8);
   - the tap-tempo hint targets half the tapped tempo above 200 BPM (FR-A6);
@@ -154,9 +159,9 @@ One **TypeScript web app**, delivered two ways:
 ### 6.2 Tech stack
 - **UI:** **Svelte 5** + TypeScript + Vite, built as a static single-page app (no server). Waveform drawn on Canvas.
 - **Beat engine (v1):** **Essentia.js** (WASM) running in a Web Worker, behind a `BeatEngine` interface (§6.4).
-- **Audio playback:** Web Audio API with an AudioWorklet that does time-stretching and mixes in the click.
+- **Audio playback:** Web Audio API with one AudioWorklet processor of our own that time-stretches the music and synthesizes the click (§6.5).
 - **Own DSP:** TypeScript first (resampling, downbeat and meter heuristic, Fixed-grid fit, click renderer, WAV encoder). Hot paths move to Rust compiled to WASM only if profiling shows a need.
-- **Time-stretch:** **[D6]** proposed: **Signalsmith Stretch** (C++ → WASM, MIT). Alternative: Rubber Band (GPL, acceptable for personal use). Pick one after a quality and CPU comparison on Android.
+- **Time-stretch:** **[D6]** **Rubber Band R2** (the "faster" engine, real-time mode) via **rubberband-wasm**: Rubber Band 3 compiled to WASM behind its plain C API, GPL (acceptable for personal use). It sounded distinctly better than Signalsmith Stretch in the user's listening test, especially at 50%. It plays without dropouts on the Pixel 6 Pro with `'playback'` buffers, at 5.7% of real time (spike S2). Fallback: **Signalsmith Stretch** (MIT) with `splitComputation: true`. Rubber Band R3 is too heavy for the phone for now.
 - **ML inference (conditional):** ONNX Runtime Web is added only if Essentia fails the benchmark gate (§9.2).
 - **MP3:** a LAME WASM build, run in a worker.
 - **Workers:** decoding, analysis and export run in Web Workers. Buffers move between threads as transferable ArrayBuffers.
@@ -240,7 +245,12 @@ interface RawBeats {
 
 ### 6.5 Rendering and playback
 - **Export:** clicks are mixed straight into Float32 buffers at sample positions, so no OfflineAudioContext is needed. Rendering is deterministic and works in 10 s chunks that stream into the encoder.
-- **Playback:** time-stretching runs **inside the AudioWorklet**. The Android app can't be cross-origin isolated (Capacitor's local server sends no COOP/COEP; measured on the Pixel 6 Pro), so SharedArrayBuffer ring buffers between a worker and the worklet aren't available. Worklet modules must load from same-origin URLs, because the CSP blocks blob: and data: modules. The click is synthesized inside the worklet from the BeatMap scaled by `1/speed`, so the click stays sample-accurate however much the stretch latency varies. The stretch latency is compensated for when computing the playhead.
+- **Playback:** time-stretching runs **inside an AudioWorklet**, which holds the whole song. The Android app can't be cross-origin isolated (Capacitor's local server sends no COOP/COEP; measured on the Pixel 6 Pro), so SharedArrayBuffer ring buffers between a worker and the worklet aren't available. Worklet modules must load from same-origin URLs, because the CSP blocks blob: and data: modules.
+  - **Clock and click:** one processor of our own runs Rubber Band and synthesizes the click from the BeatMap scaled by `1/speed`, in the same `process()` call and on the same frame count. The click stays sample-accurate and is never stretched. Source position p is heard at `at + (p − p₀) / speed`. Rubber Band's latency is compensated by priming: its start pad goes in and its start delay is dropped before `at`. Loops wrap inside the input feed, so the stretcher never restarts at a loop boundary.
+  - **Priming:** starting or seeking primes Rubber Band: the start pad plus a few feeds (2–5 for R2). In one block that took 28–49 ms of audio-thread time on the Pixel (R2; R3 over 100 ms), long enough to drop out. So the steps are paced across a short silent lead-in, one every few render quanta, never in one block (S2).
+  - **Latency setting:** the AudioContext uses `latencyHint: 'playback'`. On the Pixel 6 Pro the 2.7 ms buffers of `'interactive'` drop out with most engines. The larger buffers only delay Play, Stop and seeking (about 190 ms on the Pixel), not the click's alignment with the music.
+  - **Sample rate:** proposed 44.1 kHz, the analysis rate, so one decode serves analysis and playback; the WebView accepts it (S2).
+  - **Memory:** the song in the worklet is 346 MB for 15 minutes of stereo at 48 kHz (318 MB at 44.1 kHz) as 32-bit floats. Copying it out of the decoded AudioBuffer must not double that at the peak (NFR-6). Options: copy and transfer one channel at a time and release the AudioBuffer, or keep the song as 16-bit samples in the processor (159 MB at 44.1 kHz), converted per block as it is fed to Rubber Band.
 - **Mix bus:** music gain, click gain, split-stereo routing, and a final peak limiter.
 
 ## 7. Data model
@@ -390,7 +400,7 @@ Personal-set results are also **reported per slice** (metal, rock/indie, punk, p
 |---|---|---|
 | Svelte 5 + Vite | UI and build | MIT |
 | Essentia.js | v1 beat engine | AGPL-3.0 (OK for personal use) |
-| Signalsmith Stretch / Rubber Band | time-stretch (playback and practice-speed export) | MIT / GPL |
+| Rubber Band (rubberband-wasm) | time-stretch (playback and practice-speed export) | GPL |
 | LAME (WASM) | MP3 | LGPL |
 | Capacitor | Android shell | MIT |
 | ONNX Runtime Web + model | **only if the gate fails** | MIT / per model |
@@ -404,7 +414,9 @@ Personal-set results are also **reported per slice** (metal, rock/indie, punk, p
 | Essentia beat accuracy too low on your music | Wrong click | Benchmark gate → ONNX path (§9.2) |
 | Downbeat heuristic is weak | Accents on the wrong beat | One-tap downbeat shift and meter change; ONNX for downbeats if the gate fails |
 | Essentia takes whole-signal input, so long songs use a lot of memory | Crash or slowness on 15-minute songs | Measured in the benchmark. Windowed analysis if needed |
-| Time-stretch CPU load causes dropouts on the Pixel 6 Pro | Playback glitches at < 100% speed | Bigger worklet buffers, stretch in a worker ahead of the playhead, lower-quality preset on mobile |
+| Time-stretch CPU load causes dropouts on the Pixel 6 Pro | Playback glitches at < 100% speed | Measured in S2: the live audio thread is about 10× slower than an offline render. Mitigations: Signalsmith with split computation, `'playback'` buffers, e2e alignment guard; judge any engine change by live underruns on the Pixel |
+| A dropout early in playback on the Pixel (S2: mostly Rubber Band's priming in one block, now spread out; Signalsmith showed a few too) | One 20–40 ms gap shortly after pressing Play | Retest on the Pixel, screen kept on, with the real pipeline in the playback milestone. If it persists, start the audio graph at the beginning of the count-in so the gap falls before the music |
+| Practice-speed export is slower than NFR-4 (Rubber Band R2 renders at about 17.5× real time on the Pixel: a 4-minute song takes ~27 s at 50%) | Waiting for exports at slow speeds | Stretch the song in two workers that overlap at the seam; measure Rubber Band directly in a worker; or relax NFR-4 for practice speed (export milestone) |
 | Click and music drift apart at reduced speed | Wrong practice feel | Click scheduled in the worklet from the BeatMap with latency compensation; automated sync test |
 | Octave errors (½ or 2× tempo) | Wrong click | Candidate chips, tap-tempo hint, ×2 by midpoint interpolation for fast songs, which Essentia counts at half tempo from about 165 BPM (FR-A8) |
 | Dense metal mixes (distorted guitars, double bass, blasts) blur onsets | Beat accuracy drops in your main genre | Per-slice reporting; pulse-level consistency (FR-A9); ONNX branch if the metal slice fails |
@@ -421,7 +433,7 @@ Personal-set results are also **reported per slice** (metal, rock/indie, punk, p
 | D3 | Export formats | WAV, MP3, MIDI, CSV, Audacity labels, JSON | **decided** |
 | D4 | Platform | PWA + Capacitor APK, one TS codebase | **decided** |
 | D5 | Beat engine | Essentia.js end-to-end → benchmark gate → optimize or ONNX | **decided** |
-| D6 | Time-stretch library | Signalsmith Stretch (compare with Rubber Band on the Pixel 6 Pro) | proposed |
+| D6 | Time-stretch library | Rubber Band R2 via rubberband-wasm in our own worklet; Signalsmith Stretch as fallback (S2) | **decided** |
 | D7 | UI framework | Svelte 5 | **decided** |
 | D8 | Downbeat accent | Switchable; default from meter confidence; beats-only fallback | **decided** |
 | Q1 | Primary user | Practicing drummer or musician | **decided** |

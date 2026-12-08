@@ -20,6 +20,7 @@
     "noUnusedParameters": true
   },
   "include": ["src/**/*.ts", "src/**/*.js", "src/**/*.svelte"],
-  /* Worker entry points need the WebWorker lib (tsconfig.worker.json); tests run in Node (tsconfig.test.json) */
-  "exclude": ["src/workers/**/*.worker.ts", "src/**/*.test.ts"]
+  /* Worker entry points need the WebWorker lib (tsconfig.worker.json), AudioWorklet modules the
+     worklet globals (tsconfig.worklet.json); tests run in Node (tsconfig.test.json) */
+  "exclude": ["src/workers/**/*.worker.ts", "src/**/*.worklet.ts", "src/**/*.test.ts"]
 }

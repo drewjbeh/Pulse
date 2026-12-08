@@ -11,7 +11,7 @@
     "dev": "vite",
     "build": "vite build && node scripts/check-precache.mjs",
     "preview": "vite preview",
-    "check": "svelte-check --tsconfig ./tsconfig.app.json && tsc -p tsconfig.worker.json && tsc -p tsconfig.core.json && tsc -p tsconfig.test.json && tsc -p tsconfig.node.json",
+    "check": "svelte-check --tsconfig ./tsconfig.app.json && tsc -p tsconfig.worker.json && tsc -p tsconfig.worklet.json && tsc -p tsconfig.core.json && tsc -p tsconfig.test.json && tsc -p tsconfig.node.json",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -31,6 +31,7 @@
     "@playwright/test": "^1.65.2",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@tsconfig/svelte": "^5.0.9",
+    "@types/audioworklet": "~0.0.103",
     "@types/node": "^26.6.11",
     "@vite-pwa/assets-generator": "^2.0.0",
     "eslint": "^10.16.0",
@@ -53,6 +54,8 @@
     "@capacitor/core": "~9.1.0",
     "@capacitor/filesystem": "^9.0.0",
     "@capacitor/share": "^9.0.2",
-    "essentia.js": "0.1.3"
+    "essentia.js": "0.1.3",
+    "rubberband-wasm": "~3.3.0",
+    "signalsmith-stretch": "~1.3.2"
   }
 }

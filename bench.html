@@ -12,8 +12,11 @@
       Consequences for later milestones:
       - AudioWorklet modules must be same-origin URLs (blob:/data: modules are blocked), e.g.
         Signalsmith Stretch needs `SignalsmithStretch.moduleUrl` set to a Vite `?url` import.
-      - Emscripten/embind code that calls new Function (Essentia.js, Rubber Band) is blocked in
-        worklets and blob: workers: run it in URL-loaded workers, or add 'unsafe-eval' deliberately.
+      - Emscripten/embind code that calls new Function (Essentia.js) is blocked in worklets and
+        blob: workers: run it in URL-loaded workers, or add 'unsafe-eval' deliberately. WASM behind
+        a plain C API (rubberband-wasm) runs in a worklet under this CSP (spike S2). Worklets have
+        no fetch: post the WASM bytes or a compiled WebAssembly.Module in, or inline them as
+        Signalsmith Stretch does.
     -->
     <meta
       http-equiv="Content-Security-Policy"

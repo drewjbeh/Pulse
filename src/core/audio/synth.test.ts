@@ -25,6 +25,27 @@ describe('renderDrumTrack', () => {
     expect(first / last).toBeGreaterThan(1.08)
   })
 
+  it('adds no beat at the very end of the track, where it would have no audio', () => {
+    // 18 beats of 1/3 s add up to a hair under 6 s in floating point.
+    const { beats } = renderDrumTrack({ bpm: 180, durationSec: 6 })
+    expect(beats).toHaveLength(18)
+    expect(beats.at(-1)).toBeCloseTo(17 / 3)
+  })
+
+  it('leaves the off-beats silent without off-beat hats', () => {
+    const sampleRate = 44_100
+    const offbeat = (samples: Float32Array) => {
+      let peak = 0
+      for (let i = Math.round(0.25 * sampleRate); i < Math.round(0.28 * sampleRate); i++) {
+        peak = Math.max(peak, Math.abs(samples[i]!))
+      }
+      return peak
+    }
+    const options = { bpm: 120, durationSec: 2, sampleRate }
+    expect(offbeat(renderDrumTrack(options).samples)).toBeGreaterThan(0.05)
+    expect(offbeat(renderDrumTrack({ ...options, offbeatHats: false }).samples)).toBeLessThan(0.05)
+  })
+
   it('stays within [-1, 1]', () => {
     const { samples } = renderDrumTrack({ bpm: 180, durationSec: 5 })
     let peak = 0

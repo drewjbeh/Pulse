@@ -54,9 +54,10 @@ export default defineConfig({
   preview: { headers: crossOriginIsolation },
   build: {
     rolldownOptions: {
-      // bench.html: benchmark page for spike S1 and the M2 gate. Shipped (also in the APK) so
-      // it runs on the Pixel, but not linked from the app.
-      input: { main: 'index.html', bench: 'bench.html' },
+      // bench.html: benchmark page for spike S1 and the M2 gate. stretch.html: time-stretch
+      // comparison for spike S2. Shipped (also in the APK) so they run on the Pixel, but not
+      // linked from the app.
+      input: { main: 'index.html', bench: 'bench.html', stretch: 'stretch.html' },
       onLog(level, log, handler) {
         // Essentia's Emscripten build has Node-only branches (require('fs'), `module`) that never
         // run in a worker; their bundler warnings are expected (spike S1). Others still show.

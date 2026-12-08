@@ -14,6 +14,11 @@ export interface DrumTrackOptions {
   driftPercent?: number
   /** Seed for the noise generator; same seed, same audio. Default 1. */
   seed?: number
+  /**
+   * Hi-hats halfway between beats. Default true. Off for alignment checks: there an off-beat
+   * onset lets a whole-pattern shift by half a beat match too.
+   */
+  offbeatHats?: boolean
 }
 
 export interface DrumTrack {
@@ -86,6 +91,7 @@ export function renderDrumTrack(options: DrumTrackOptions): DrumTrack {
     beatsPerBar = 4,
     driftPercent = 0,
     seed = 1,
+    offbeatHats = true,
   } = options
   if (!(bpm > 0) || !(durationSec > 0)) throw new RangeError('bpm and durationSec must be positive')
 
@@ -102,7 +108,9 @@ export function renderDrumTrack(options: DrumTrackOptions): DrumTrack {
   // Tempo ramps linearly over the track; integrate beat by beat.
   let t = 0
   let beatIndex = 0
-  while (t < durationSec) {
+  // Half a sample short of the end: summing beat lengths in floating point can land a hair below
+  // durationSec (5.999999 for 18 beats at 180 BPM), which would add a beat with no audio.
+  while (t < durationSec - 0.5 / sampleRate) {
     const progress = t / durationSec
     const beatLength = 60 / (bpm * (1 + (driftPercent / 100) * progress))
     const position = beatIndex % beatsPerBar
@@ -113,7 +121,7 @@ export function renderDrumTrack(options: DrumTrackOptions): DrumTrack {
     if (position === 0 || (beatsPerBar === 4 && position === 2)) mixAt(samples, sounds.kick, at(t))
     if (position % 2 === 1) mixAt(samples, sounds.snare, at(t))
     mixAt(samples, sounds.hat, at(t))
-    mixAt(samples, sounds.hat, at(t + beatLength / 2))
+    if (offbeatHats) mixAt(samples, sounds.hat, at(t + beatLength / 2))
 
     t += beatLength
     beatIndex++
