@@ -19,6 +19,6 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true
   },
-  "include": ["src/workers/**/*.ts"],
+  "include": ["src/workers/**/*.ts", "src/spikes/**/*.worker.ts"],
   "exclude": ["src/**/*.test.ts"]
 }
