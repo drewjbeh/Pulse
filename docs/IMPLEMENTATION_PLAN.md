@@ -70,7 +70,10 @@ Sizes are relative: S = a few sessions, M = about a week of focused work, L = mo
 Goal: on desktop and the Pixel, *open a song → get a click → hear it → export a WAV*. The UI is basic.
 
 - **Import** (S4, SPEC §6.3):
-  - **first, a streaming-decode prototype on the Pixel** (D9): WebCodecs `AudioDecoder` fed by a demuxer (try Mediabunny first), writing the mono 44.1 kHz analysis copy and the 16-bit playback copy chunk by chunk. Pass: the S4 fixtures and seed songs decode sample-exact against `decodeAudioData` on the same platform (and against ffmpeg for the songs) (`scripts/codec-matrix/`), and a 15-minute MP3, M4A and FLAC stay under NFR-6 on the Pixel. Then decide D9 and the length threshold;
+  - ✅ **streaming-decode prototype on the Pixel** (D9), done 2026-12-10 (`docs/spikes/2026-12-10-m1-streaming-decode.md`):
+    - built: decode worker (Mediabunny + WebCodecs), `DecodeSink`, streaming resampler and gapless readers;
+    - results: sample-exact against `decodeAudioData` in Chromium and the WebView, ffmpeg-exact on the seed songs everywhere; 15-minute files at +390 to +475 MB on the Pixel;
+    - **D9 decided: hybrid**: stream AAC/M4A from about 4 min, other compressed formats from about 6, and AAC on WebKit; `decodeAudioData` below that. The integrated import re-measures the thresholds;
   - WAV and AIFF/AIFF-C read by Pulse's own parser; `decodeAudioData` for short files and as the fallback;
   - format sniffing from the first bytes, so errors name the format (ALAC, unknown, damaged); a check of the length before decoding (header or `<audio>` metadata) and after (truncation); a decode timeout;
   - then transfer to the analysis worker.

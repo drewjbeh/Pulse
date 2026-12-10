@@ -1,5 +1,6 @@
 import { findLag } from '../../core/audio/correlate'
 import { markerChirp, type Marker } from '../../core/audio/marker'
+import { streamDecode } from '../../app/decode-client'
 import { isNativeApp } from '../../platform/runtime'
 
 /**
@@ -290,6 +291,212 @@ export async function compareSong(
   return result
 }
 
+// ── Streaming decode (M1, D9) ────────────────────────────────────────────────────────────────
+
+export interface StreamProbeResult {
+  source: string
+  bytes: number
+  decoded: boolean
+  error: string | null
+  decodeMs: number
+  sinkMs: number
+  chunks: number
+  container: string | null
+  codec: string | null
+  firstTimestampSec: number | null
+  lengthFrom: string | null
+  sourceRate: number
+  sourceChannels: number
+  /** Playback copy, at the source rate. */
+  frames: number
+  durationSec: number
+  /** Analysis copy (mono 44.1 kHz). */
+  analysisLength: number
+  gapFrames: number
+  overlapFrames: number
+  /** Markers in each playback channel at the source rate (no resampling involved). */
+  markers: MarkerReading[]
+  /** Markers in the mono analysis copy at 44.1 kHz. */
+  analysisMarkers: { timeSec: number; offsetMs: number | null; correlation: number }[]
+}
+
+/** Finds `chirp` near `expected` in a region read from `read(from, to)`, a signal of `length`. */
+function lagIn(
+  read: (from: number, to: number) => Float32Array,
+  length: number,
+  chirp: Float32Array,
+  expected: number,
+  search: number,
+) {
+  const from = Math.max(0, Math.floor(expected) - search)
+  const to = Math.min(length, Math.ceil(expected) + chirp.length + search)
+  if (to <= from) return null
+  return findLag(read(from, to), chirp, expected - from, search)
+}
+
+/** Decodes as the streaming path does (decode worker) and reads its markers. */
+export async function streamProbe(
+  source: string | Blob,
+  { markers = [] }: { markers?: Marker[] } = {},
+): Promise<StreamProbeResult> {
+  const result: StreamProbeResult = {
+    source: typeof source === 'string' ? source : 'file',
+    bytes: 0,
+    decoded: false,
+    error: null,
+    decodeMs: 0,
+    sinkMs: 0,
+    chunks: 0,
+    container: null,
+    codec: null,
+    firstTimestampSec: null,
+    lengthFrom: null,
+    sourceRate: 0,
+    sourceChannels: 0,
+    frames: 0,
+    durationSec: 0,
+    analysisLength: 0,
+    gapFrames: 0,
+    overlapFrames: 0,
+    markers: [],
+    analysisMarkers: [],
+  }
+  let blob: Blob
+  try {
+    blob = (await bytesOf(source)).blob
+  } catch (caught) {
+    result.error = `read: ${describeError(caught).message}`
+    return result
+  }
+  result.bytes = blob.size
+  const started = performance.now()
+  let decoded
+  try {
+    decoded = await streamDecode(blob)
+  } catch (caught) {
+    result.decodeMs = round(performance.now() - started, 0)
+    result.error = describeError(caught).message
+    return result
+  }
+  const { song, info } = decoded
+  Object.assign(result, {
+    decoded: true,
+    decodeMs: info.decodeMs,
+    sinkMs: info.sinkMs,
+    chunks: info.chunks,
+    container: info.container,
+    codec: info.codec,
+    firstTimestampSec: info.firstTimestampSec,
+    lengthFrom: info.lengthFrom,
+    sourceRate: song.sourceRate,
+    sourceChannels: song.sourceChannels,
+    frames: song.frames,
+    durationSec: round(song.frames / song.sourceRate, 5),
+    analysisLength: song.analysis.length,
+    gapFrames: song.gapFrames,
+    overlapFrames: song.overlapFrames,
+  })
+  const rate = song.sourceRate
+  const chirp = markerChirp(rate)
+  const search = Math.round(MARKER_SEARCH_SEC * rate)
+  result.markers = markers.map((marker) => ({
+    timeSec: marker.timeSec,
+    channel: marker.channel,
+    channels: song.playback.map((channel) => {
+      const read = (from: number, to: number) =>
+        Float32Array.from(channel.subarray(from, to), (s) => s / 32767)
+      const found = lagIn(read, channel.length, chirp, marker.timeSec * rate, search)
+      return found
+        ? {
+            offsetMs: round((found.lag / rate) * 1000, 3),
+            correlation: round(found.correlation, 3),
+            levelDb: found.rms > 0 ? round(20 * Math.log10(found.rms), 1) : null,
+          }
+        : { offsetMs: null, correlation: 0, levelDb: null }
+    }),
+  }))
+  const analysisChirp = markerChirp(ANALYSIS_RATE)
+  const analysisSearch = Math.round(MARKER_SEARCH_SEC * ANALYSIS_RATE)
+  result.analysisMarkers = markers.map((marker) => {
+    const found = lagIn(
+      (from, to) => song.analysis.subarray(from, to),
+      song.analysis.length,
+      analysisChirp,
+      marker.timeSec * ANALYSIS_RATE,
+      analysisSearch,
+    )
+    return {
+      timeSec: marker.timeSec,
+      offsetMs: found ? round((found.lag / ANALYSIS_RATE) * 1000, 3) : null,
+      correlation: found ? round(found.correlation, 3) : 0,
+    }
+  })
+  return result
+}
+
+export interface StreamSongResult {
+  source: string
+  decoded: boolean
+  error: string | null
+  decodeMs: number
+  codec: string | null
+  /** Analysis copy length minus ffmpeg's trimmed decode, in samples at 44.1 kHz. */
+  lengthVsFfmpeg: number
+  excerpts: { offsetMs: number | null; correlation: number }[]
+}
+
+/** Streams a real song and lines its analysis copy up against ffmpeg's reference decode. */
+export async function compareSongStream(
+  source: string | Blob,
+  referenceUrl: string,
+  reference: SongReference,
+): Promise<StreamSongResult> {
+  const { blob } = await bytesOf(source)
+  const excerpts = new Float32Array(await (await fetch(referenceUrl)).arrayBuffer())
+  const result: StreamSongResult = {
+    source: typeof source === 'string' ? source : 'file',
+    decoded: false,
+    error: null,
+    decodeMs: 0,
+    codec: null,
+    lengthVsFfmpeg: 0,
+    excerpts: [],
+  }
+  let decoded
+  try {
+    decoded = await streamDecode(blob)
+  } catch (caught) {
+    result.error = describeError(caught).message
+    return result
+  }
+  const { song, info } = decoded
+  Object.assign(result, {
+    decoded: true,
+    decodeMs: info.decodeMs,
+    codec: info.codec,
+    lengthVsFfmpeg: song.analysis.length - reference.trimmedLength,
+  })
+  const n = reference.excerptSamples
+  const search = Math.round(SONG_SEARCH_SEC * reference.sampleRate)
+  result.excerpts = reference.excerptStarts.map((start, index) => {
+    const excerpt = excerpts.subarray(index * n, (index + 1) * n)
+    const found = lagIn(
+      (from, to) => song.analysis.subarray(from, to),
+      song.analysis.length,
+      excerpt,
+      start,
+      search,
+    )
+    return found
+      ? {
+          offsetMs: round((found.lag / reference.sampleRate) * 1000, 3),
+          correlation: round(found.correlation, 4),
+        }
+      : { offsetMs: null, correlation: 0 }
+  })
+  return result
+}
+
 /** WebCodecs codec strings, to see whether an AudioDecoder (with our own demuxer) could fill a gap. */
 const WEBCODECS = {
   mp3: 'mp3',
@@ -367,7 +574,7 @@ export async function environment(): Promise<CodecEnvironment> {
   }
 }
 
-export const codecsApi = { environment, probe, compareSong }
+export const codecsApi = { environment, probe, compareSong, streamProbe, compareSongStream }
 
 declare global {
   interface Window {

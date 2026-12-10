@@ -5,6 +5,7 @@
  */
 import type { RawBeats } from '../core/analysis/engine'
 import type { EssentiaMethod } from '../core/analysis/essentia-engine'
+import type { DecodedSong } from '../core/decode/sink'
 import type { WasmFeatures } from '../core/wasm-features'
 
 export interface WorkerDiagnostics {
@@ -50,5 +51,39 @@ export type AnalysisResponse =
       raw: RawBeats
       analyzeMs: number
       info: EngineInfo
+    }
+  | { type: 'error'; id: number; message: string }
+
+// ── Decode worker (streaming decode, SPEC §6.3 / D9) ───────────────────────────────────────────
+
+export interface DecodeRequest {
+  type: 'decode'
+  id: number
+  file: Blob
+}
+
+export interface DecodeInfo {
+  /** Container format and codec as Mediabunny names them, e.g. "MP3" / "mp3". */
+  container: string
+  codec: string
+  /** The track's first packet timestamp (negative for priming), and its duration, in seconds. */
+  firstTimestampSec: number
+  durationSec: number
+  /** Whether the end was cut where the container's gapless information says, or at the decoded end. */
+  lengthFrom: 'container' | 'decoder'
+  /** Time from the request to the finished copies, and how many decoded chunks it took. */
+  decodeMs: number
+  /** Of that, time spent converting, mixing and resampling the decoded chunks (the sink). */
+  sinkMs: number
+  chunks: number
+}
+
+export type DecodeResponse =
+  | { type: 'progress'; id: number; decodedSec: number; durationSec: number }
+  | {
+      type: 'decoded'
+      id: number
+      song: DecodedSong
+      info: DecodeInfo
     }
   | { type: 'error'; id: number; message: string }
