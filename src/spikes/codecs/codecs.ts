@@ -1,6 +1,8 @@
 import { findLag } from '../../core/audio/correlate'
 import { markerChirp, type Marker } from '../../core/audio/marker'
 import { streamDecode } from '../../app/decode-client'
+import { importAudio } from '../../app/import'
+import type { DecodedSong } from '../../core/decode/sink'
 import { isNativeApp } from '../../platform/runtime'
 
 /**
@@ -396,6 +398,16 @@ export async function streamProbe(
     gapFrames: song.gapFrames,
     overlapFrames: song.overlapFrames,
   })
+  readSongMarkers(result, song, markers)
+  return result
+}
+
+/** Reads the markers in a decoded song's playback copy (per channel) and analysis copy. */
+function readSongMarkers(
+  result: Pick<StreamProbeResult, 'markers' | 'analysisMarkers'>,
+  song: DecodedSong,
+  markers: Marker[],
+) {
   const rate = song.sourceRate
   const chirp = markerChirp(rate)
   const search = Math.round(MARKER_SEARCH_SEC * rate)
@@ -431,6 +443,73 @@ export async function streamProbe(
       correlation: found ? round(found.correlation, 3) : 0,
     }
   })
+}
+
+export interface ImportProbeResult extends StreamProbeResult {
+  /** The path importAudio chose (core/decode/route.ts) and the format it named. */
+  path: string | null
+  format: string | null
+}
+
+/** Opens a file as the app does (`importAudio`: sniff, inspect, route, decode, check). */
+export async function importProbe(
+  source: string | Blob,
+  { markers = [] }: { markers?: Marker[] } = {},
+): Promise<ImportProbeResult> {
+  const result: ImportProbeResult = {
+    source: typeof source === 'string' ? source : 'file',
+    bytes: 0,
+    decoded: false,
+    error: null,
+    decodeMs: 0,
+    sinkMs: 0,
+    chunks: 0,
+    container: null,
+    codec: null,
+    firstTimestampSec: null,
+    lengthFrom: null,
+    sourceRate: 0,
+    sourceChannels: 0,
+    frames: 0,
+    durationSec: 0,
+    analysisLength: 0,
+    gapFrames: 0,
+    overlapFrames: 0,
+    markers: [],
+    analysisMarkers: [],
+    path: null,
+    format: null,
+  }
+  let blob: Blob
+  try {
+    blob = (await bytesOf(source)).blob
+  } catch (caught) {
+    result.error = `read: ${describeError(caught).message}`
+    return result
+  }
+  result.bytes = blob.size
+  try {
+    const imported = await importAudio(blob)
+    const { song } = imported
+    Object.assign(result, {
+      decoded: true,
+      decodeMs: imported.decodeMs,
+      codec: imported.codec,
+      path: imported.path,
+      format: imported.format,
+      sourceRate: song.sourceRate,
+      sourceChannels: song.sourceChannels,
+      frames: song.frames,
+      durationSec: round(imported.durationSec, 5),
+      analysisLength: song.analysis.length,
+      gapFrames: song.gapFrames,
+      overlapFrames: song.overlapFrames,
+    })
+    readSongMarkers(result, song, markers)
+  } catch (caught) {
+    result.error = describeError(caught).message
+    result.format = (caught as { format?: string }).format ?? null
+  }
   return result
 }
 
@@ -574,7 +653,14 @@ export async function environment(): Promise<CodecEnvironment> {
   }
 }
 
-export const codecsApi = { environment, probe, compareSong, streamProbe, compareSongStream }
+export const codecsApi = {
+  environment,
+  probe,
+  compareSong,
+  streamProbe,
+  compareSongStream,
+  importProbe,
+}
 
 declare global {
   interface Window {

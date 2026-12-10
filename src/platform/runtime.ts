@@ -14,3 +14,13 @@ export function platformName(): string {
 export function isInstalledPwa(): boolean {
   return window.matchMedia('(display-mode: standalone)').matches
 }
+
+/**
+ * True in WebKit (Safari, iOS browsers), false in Chromium (Chrome, Edge, the Android WebView)
+ * and Firefox. Used only to route AAC to the streaming decode, because WebKit's
+ * `decodeAudioData` is quadratic for AAC (S4); correctness never depends on it.
+ */
+export function isWebKitEngine(): boolean {
+  const ua = navigator.userAgent
+  return /AppleWebKit/.test(ua) && !/Chrome|Chromium|CriOS|Edg|Firefox|FxiOS|Android/.test(ua)
+}

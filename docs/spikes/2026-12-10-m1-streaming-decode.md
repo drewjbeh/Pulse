@@ -82,6 +82,37 @@ Why the threshold:
 - **`decodeAudioData`'s memory grows by about 77 MB per minute for AAC and 44 for MP3 (S4).** The copies add about 21 MB per minute. With about 430 MB of room above the baseline, AAC must stream from about 4.5 minutes and MP3 from about 6.5; 4 and 6 leave a margin.
 - **Below these lengths `decodeAudioData` is 2–4× faster on the Pixel**, which keeps decode plus analysis of a 4-minute song inside NFR-3's 15 s (Essentia takes about 11 s, S1). The integrated import (later in M1) must measure the hybrid on the Pixel, including the copies built from an AudioBuffer, and adjust the numbers.
 
+## The integrated import (same day)
+
+`importAudio(file)` (`src/app/import.ts`) ties it together:
+1. **Sniff** the first bytes (`core/decode/sniff.ts`). Files that aren't audio say what they are ("This is a MIDI file, not an audio recording").
+2. **Inspect** in the decode worker: format, codec, length, whether WebCodecs decodes it, and ALAC.
+3. **Reject** songs over 15 minutes before decoding.
+4. **Route** (`core/decode/route.ts`) and decode.
+5. **Check** the decoded length: a file more than 1% plus 0.25 s short is reported as damaged.
+
+Pulse's PCM reader (`core/decode/pcm.ts`) handles:
+- WAV: RIFF, RF64, BW64; 8/16/24/32-bit integer, 32/64-bit float, EXTENSIBLE, µ-law and A-law;
+- AIFF and AIFF-C: NONE, twos, sowt, in24, in32, fl32, fl64, ulaw, alaw.
+
+Its output goes into the same sink.
+
+Desktop results (`MODE=import scripts/decode-matrix/desktop.mjs`, `truth.mjs`):
+- **Chrome:** exact on 53 of 59 decodable fixtures. The other six are the file-inherent cases listed above. AIFF now imports, through Pulse's reader.
+- **WebKit:** exact on 58 of 63, once WebKit streams everything its WebCodecs decodes. On the native path, short MP3s had picked up WebKit's `decodeAudioData` bugs: the one-frame shift, ignored mono tags, and the Vorbis offset. ALAC imports in WebKit through `decodeAudioData`, and gets a named error elsewhere.
+- **Error fixtures** (`scripts/decode-matrix/error-fixtures.mjs`), with the same message in both browsers:
+
+| Input | Result |
+|---|---|
+| Truncated MP3 | "seems damaged: only 1:35 of 4:00 could be decoded" |
+| Truncated M4A | "incomplete (its index is missing)" |
+| 16-minute MP3 | rejected before decoding |
+| µ-law WAV and AIFF-C | import |
+| MIDI, PNG, text, empty file | say what they are |
+| Random bytes behind an ID3 tag | "MP3 … couldn't be decoded" |
+
+Still open: the same run on the Pixel, to confirm the hybrid's memory below the thresholds.
+
 ## Reproducing
 
 ```

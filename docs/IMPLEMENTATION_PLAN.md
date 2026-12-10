@@ -74,8 +74,8 @@ Goal: on desktop and the Pixel, *open a song → get a click → hear it → exp
     - built: decode worker (Mediabunny + WebCodecs), `DecodeSink`, streaming resampler and gapless readers;
     - results: sample-exact against `decodeAudioData` in Chromium and the WebView, ffmpeg-exact on the seed songs everywhere; 15-minute files at +390 to +475 MB on the Pixel;
     - **D9 decided: hybrid**: stream AAC/M4A from about 4 min, other compressed formats from about 6, and AAC on WebKit; `decodeAudioData` below that. The integrated import re-measures the thresholds;
-  - WAV and AIFF/AIFF-C read by Pulse's own parser; `decodeAudioData` for short files and as the fallback;
-  - format sniffing from the first bytes, so errors name the format (ALAC, unknown, damaged); a check of the length before decoding (header or `<audio>` metadata) and after (truncation); a decode timeout;
+  - ✅ WAV and AIFF/AIFF-C read by Pulse's own parser (`core/decode/pcm.ts`: integer, float, µ-law/A-law); `decodeAudioData` for short files and as the fallback; routing in `core/decode/route.ts`, the whole import in `app/import.ts` (2026-12-10);
+  - ✅ format sniffing from the first bytes, so errors name the format (ALAC, unknown, damaged, not audio); a check of the length before decoding (header or `<audio>` metadata) and after (truncation); a decode timeout (30 s without progress). Desktop: Chrome and WebKit import every fixture exactly except the file-inherent cases; error fixtures from `scripts/decode-matrix/error-fixtures.mjs`. **Open: re-measure the hybrid's memory on the Pixel** (`MODE=import scripts/decode-matrix/pixel.mjs`);
   - then transfer to the analysis worker.
 - **Analysis worker:** `EssentiaEngine` implements `BeatEngine` (done in S1). The app terminates the worker after each analysis, because the WASM heap never shrinks (S1). Post-processing produces the BeatMap:
   - tempo candidates from Essentia's estimates;

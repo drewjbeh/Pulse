@@ -18,3 +18,8 @@ done
 node -e "for (const s of require('./manifest.json').songs) console.log(s.id + '\t' + s.file)" |
   while IFS=$'\t' read -r id file; do put "../personal/$file" "personal/$id.mp3"; done
 adb shell "run-as $PKG du -sh files/codecs"
+# M1 error fixtures (scripts/decode-matrix/error-fixtures.mjs), if generated.
+if [ -d errors ]; then
+  adb shell "run-as $PKG sh -c 'mkdir -p files/codecs/errors'"
+  for f in errors/*; do put "$f" "$f"; done
+fi

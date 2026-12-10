@@ -3,13 +3,17 @@ import { ALL_FORMATS, AudioSampleSink, BlobSource, Input } from 'mediabunny'
 import { id3v2Bytes } from '../core/audio/mp3-tag'
 import { iTunesGapless, mp3DecoderDelay, mp3Length, oggLength } from '../core/decode/gapless'
 import { CALIBRATION_MP3_BASE64 } from '../core/decode/mp3-calibration'
-import { DecodeSink } from '../core/decode/sink'
-import type { DecodeRequest, DecodeResponse } from './protocol'
+import { parsePcm, PcmFormatError, pcmContainer, pcmToPlanes } from '../core/decode/pcm'
+import { DecodeSink, type DecodedSong } from '../core/decode/sink'
+import type { DecodeInfo, DecodeResponse, DecodeWorkerRequest, InspectInfo } from './protocol'
 
 /**
- * Streaming decode (SPEC §6.3, D9 prototype): Mediabunny demuxes the file and decodes it with
- * WebCodecs `AudioDecoder`, chunk by chunk, into a `DecodeSink`. The sink trims priming and
- * padding by the samples' timestamps (negative before the start, cut at the track's duration)
+ * The decode worker (SPEC §6.3, D9). One per import; it answers:
+ * - `inspect`: format, codec, length and whether WebCodecs can decode it, before decoding
+ *   (FR-I3's length limit and the choice of path, core/decode/route.ts);
+ * - `decode` with path `pcm`: WAV and AIFF read by Pulse (core/decode/pcm.ts);
+ * - `decode` with path `stream`: Mediabunny demuxes and WebCodecs `AudioDecoder` decodes.
+ * Either way the audio goes chunk by chunk into a `DecodeSink`, which trims priming and padding
  * and keeps only the mono 44.1 kHz analysis copy and the 16-bit playback copy.
  */
 
@@ -100,7 +104,7 @@ function platformMp3Delay(): Promise<number> {
   return mp3DelayPromise
 }
 
-async function decode({ id, file }: DecodeRequest) {
+async function decodeStream(id: number, file: Blob) {
   const started = performance.now()
   const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
   try {
@@ -176,37 +180,150 @@ async function decode({ id, file }: DecodeRequest) {
       }
     }
     if (!sink) throw new Error('the track decoded to nothing')
-    const song = sink.finish()
-    const transfer = [song.analysis.buffer, ...song.playback.map((channel) => channel.buffer)]
-    post(
-      {
-        type: 'decoded',
-        id,
-        song,
-        info: {
-          container,
-          codec: codecString || codec,
-          firstTimestampSec,
-          durationSec,
-          lengthFrom: gapless.length === null ? 'decoder' : 'container',
-          decodeMs: Math.round(performance.now() - started),
-          sinkMs: Math.round(sinkMs),
-          chunks,
-        },
-      },
-      transfer as Transferable[],
-    )
+    postDecoded(id, sink.finish(), {
+      container,
+      codec: codecString || codec,
+      firstTimestampSec,
+      durationSec,
+      lengthFrom: gapless.length === null ? 'decoder' : 'container',
+      decodeMs: Math.round(performance.now() - started),
+      sinkMs: Math.round(sinkMs),
+      chunks,
+    })
   } finally {
     input.dispose()
   }
 }
 
-scope.onmessage = (event: MessageEvent<DecodeRequest>) => {
-  decode(event.data).catch((error: unknown) =>
+const readFrom = (file: Blob) => (from: number, to: number) => bytes(file, from, to)
+
+/** Moves the finished copies to the main thread. */
+function postDecoded(id: number, song: DecodedSong, info: DecodeInfo) {
+  const transfer = [song.analysis.buffer, ...song.playback.map((channel) => channel.buffer)]
+  post({ type: 'decoded', id, song, info }, transfer as Transferable[])
+}
+
+async function inspect(file: Blob): Promise<InspectInfo> {
+  if (pcmContainer(await bytes(file, 0, 12))) {
+    const format = await parsePcm(readFrom(file), file.size)
+    return {
+      container: format.container,
+      codec: 'pcm',
+      durationSec: format.frames / format.sampleRate,
+      sampleRate: format.sampleRate,
+      channels: format.channels,
+      canStream: false,
+      alac: false,
+    }
+  }
+  const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
+  try {
+    const container = (await input.getFormat()).name
+    const track = await input.getPrimaryAudioTrack()
+    if (!track)
+      return {
+        container,
+        codec: null,
+        durationSec: null,
+        sampleRate: null,
+        channels: null,
+        canStream: false,
+        alac: false,
+      }
+    const codec = await track.getCodec()
+    // Mediabunny doesn't know ALAC: look for its sample entry in the MP4's moov.
+    const moov = container === 'MP4' && !codec ? await moovAtom(file) : null
+    const alac = moov !== null && new TextDecoder('latin1').decode(moov).includes('alac')
+    const sampleRate = await track.getSampleRate()
+    // An MP3's tag records its full length; Mediabunny counts the frames that are there, which
+    // would hide a file cut short (FR-I3's check after decoding).
+    const tagged =
+      container === 'MP3'
+        ? mp3Length(await bytes(file, 0, id3v2Bytes(await bytes(file, 0, 10)) + 8192))
+        : null
+    return {
+      container,
+      codec,
+      durationSec: tagged !== null ? tagged / sampleRate : await track.computeDuration(),
+      sampleRate,
+      channels: await track.getNumberOfChannels(),
+      canStream: codec !== null && (await track.canDecode()),
+      alac,
+    }
+  } catch (error) {
+    // Not a container Mediabunny reads (CAF, damaged files): let decodeAudioData try.
+    if (error instanceof Error && /unsupported or unrecognizable/i.test(error.message))
+      return {
+        container: null,
+        codec: null,
+        durationSec: null,
+        sampleRate: null,
+        channels: null,
+        canStream: false,
+        alac: false,
+      }
+    throw error
+  } finally {
+    input.dispose()
+  }
+}
+
+/** About 1 MB of sample data per chunk. */
+const PCM_CHUNK_FRAMES = 65_536
+
+async function decodePcm(id: number, file: Blob) {
+  const started = performance.now()
+  const format = await parsePcm(readFrom(file), file.size)
+  const sink = new DecodeSink({
+    sourceRate: format.sampleRate,
+    channels: format.channels,
+    expectedFrames: format.frames,
+    endFrame: format.frames,
+  })
+  const blockAlign = format.channels * format.bytesPerSample
+  const durationSec = format.frames / format.sampleRate
+  let sinkMs = 0
+  let chunks = 0
+  let nextProgress = PROGRESS_EVERY_SEC
+  for (let frame = 0; frame < format.frames; frame += PCM_CHUNK_FRAMES) {
+    const count = Math.min(PCM_CHUNK_FRAMES, format.frames - frame)
+    const from = format.dataOffset + frame * blockAlign
+    const data = await bytes(file, from, from + count * blockAlign)
+    const writeStarted = performance.now()
+    sink.write(frame, pcmToPlanes(data, format))
+    sinkMs += performance.now() - writeStarted
+    chunks++
+    if ((frame + count) / format.sampleRate >= nextProgress) {
+      post({ type: 'progress', id, decodedSec: (frame + count) / format.sampleRate, durationSec })
+      nextProgress += PROGRESS_EVERY_SEC
+    }
+  }
+  postDecoded(id, sink.finish(), {
+    container: format.container,
+    codec: 'pcm',
+    firstTimestampSec: 0,
+    durationSec,
+    lengthFrom: 'container',
+    decodeMs: Math.round(performance.now() - started),
+    sinkMs: Math.round(sinkMs),
+    chunks,
+  })
+}
+
+async function handle(request: DecodeWorkerRequest) {
+  if (request.type === 'inspect')
+    post({ type: 'inspected', id: request.id, info: await inspect(request.file) })
+  else if (request.path === 'pcm') await decodePcm(request.id, request.file)
+  else await decodeStream(request.id, request.file)
+}
+
+scope.onmessage = (event: MessageEvent<DecodeWorkerRequest>) => {
+  handle(event.data).catch((error: unknown) =>
     post({
       type: 'error',
       id: event.data.id,
       message: error instanceof Error ? error.message : String(error),
+      kind: error instanceof PcmFormatError ? 'format' : 'decode',
     }),
   )
 }

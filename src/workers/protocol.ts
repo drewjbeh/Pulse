@@ -56,10 +56,35 @@ export type AnalysisResponse =
 
 // ── Decode worker (streaming decode, SPEC §6.3 / D9) ───────────────────────────────────────────
 
+export interface InspectRequest {
+  type: 'inspect'
+  id: number
+  file: Blob
+}
+
 export interface DecodeRequest {
   type: 'decode'
   id: number
   file: Blob
+  /** 'pcm': Pulse's WAV/AIFF reader; 'stream': Mediabunny + WebCodecs (core/decode/route.ts). */
+  path: 'pcm' | 'stream'
+}
+
+export type DecodeWorkerRequest = InspectRequest | DecodeRequest
+
+/** What the worker learns about a file before decoding (FR-I3's length check, D9's routing). */
+export interface InspectInfo {
+  /** Container as Mediabunny or Pulse's PCM reader names it; null if neither recognizes it. */
+  container: string | null
+  /** Mediabunny's codec name ('mp3', 'aac', 'opus', …), 'pcm' for WAV/AIFF, null if unknown. */
+  codec: string | null
+  durationSec: number | null
+  sampleRate: number | null
+  channels: number | null
+  /** Whether this platform's WebCodecs decodes the track (always false for WAV/AIFF). */
+  canStream: boolean
+  /** Apple Lossless in an MP4/M4A (only Safari decodes it). */
+  alac: boolean
 }
 
 export interface DecodeInfo {
@@ -79,6 +104,7 @@ export interface DecodeInfo {
 }
 
 export type DecodeResponse =
+  | { type: 'inspected'; id: number; info: InspectInfo }
   | { type: 'progress'; id: number; decodedSec: number; durationSec: number }
   | {
       type: 'decoded'
@@ -86,4 +112,10 @@ export type DecodeResponse =
       song: DecodedSong
       info: DecodeInfo
     }
-  | { type: 'error'; id: number; message: string }
+  | {
+      type: 'error'
+      id: number
+      message: string
+      /** 'format': the file uses something Pulse can't read (named in `message`). */
+      kind: 'format' | 'decode'
+    }

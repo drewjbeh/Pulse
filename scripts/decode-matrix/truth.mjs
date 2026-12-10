@@ -14,7 +14,7 @@ for (const file of process.argv.slice(2)) {
   const notes = []
   for (const f of r.fixtures) {
     const s = f.stream
-    if (!s.decoded) continue
+    if (!s.decoded || !byId[f.id]) continue // failed, or an error fixture (no reference)
     decoded++
     const lengthError = s.frames - Math.round(byId[f.id].durationSec * s.sourceRate)
     const offsets = s.markers.map((m) => {

@@ -9,9 +9,10 @@
 // PID,STIME,NAME). During each decode a loop on the phone samples its VmRSS every 50 ms. The page
 // holds a screen wake lock; a run stops if the screen turns off anyway (timings would be invalid).
 // Usage: node scripts/decode-matrix/pixel.mjs <rendererPid> [id-filter]
-// Results: bench/results/m1/decode-pixel.json (check with truth.mjs).
+// MODE=import runs the app's whole import (importAudio) instead of the streaming path alone.
+// Results: bench/results/m1/<decode|import>-pixel.json (check with truth.mjs).
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const root = new URL('../..', import.meta.url).pathname
@@ -20,6 +21,13 @@ const [pid, filter = ''] = process.argv.slice(2)
 if (!pid) throw new Error('usage: pixel.mjs <rendererPid> [filter]')
 const BASE = 'https://localhost/_capacitor_file_/data/user/0/app.pulse.metronome/files/codecs/'
 const manifest = JSON.parse(readFileSync(join(root, 'bench/codecs/manifest.json'), 'utf8'))
+const mode = process.env.MODE === 'import' ? 'import' : 'decode'
+const probeFn = mode === 'import' ? 'importProbe' : 'streamProbe'
+const errorsManifest = join(root, 'bench/codecs/errors/manifest.json')
+if (existsSync(errorsManifest))
+  manifest.fixtures.push(
+    ...JSON.parse(readFileSync(errorsManifest, 'utf8')).map((f) => ({ ...f, markers: [] })),
+  )
 
 const targets = await (await fetch('http://localhost:9333/json')).json()
 const ws = new WebSocket(targets.find((t) => t.type === 'page').webSocketDebuggerUrl)
@@ -81,7 +89,7 @@ if (
 )
   throw new Error(`${pid} is not a readable WebView renderer process`)
 mkdirSync(join(root, 'bench/results/m1'), { recursive: true })
-const outFile = join(root, `bench/results/m1/decode-pixel${filter ? `-${filter}` : ''}.json`)
+const outFile = join(root, `bench/results/m1/${mode}-pixel${filter ? `-${filter}` : ''}.json`)
 
 function sampler() {
   const samples = []
@@ -169,7 +177,7 @@ async function measured(expression) {
 
 for (const f of manifest.fixtures.filter((f) => f.id.includes(filter))) {
   const stream = await measured(
-    `window.__pulseCodecs.streamProbe(${JSON.stringify(BASE + f.file)}, { markers: ${JSON.stringify(f.markers)} })`,
+    `window.__pulseCodecs.${probeFn}(${JSON.stringify(BASE + f.file)}, { markers: ${JSON.stringify(f.markers)} })`,
   )
   if (!stream) {
     console.log('screen is off: stopping, timings would be invalid (results so far are saved)')
@@ -180,11 +188,11 @@ for (const f of manifest.fixtures.filter((f) => f.id.includes(filter))) {
   console.log(
     f.id.padEnd(30),
     stream.decoded
-      ? `ok ${String(stream.decodeMs).padStart(6)} ms (sink ${stream.sinkMs} ms, ${stream.chunks} chunks)  +${stream.memory.peakAboveBaselineMB ?? '?'} MB`
-      : `FAIL ${stream.error}`,
+      ? `${stream.path ?? 'stream'} ${String(stream.decodeMs).padStart(6)} ms (sink ${stream.sinkMs} ms, ${stream.chunks} chunks)  +${stream.memory.peakAboveBaselineMB ?? '?'} MB`
+      : `FAIL ${stream.error?.message ?? stream.error}`,
   )
 }
-if (!filter) {
+if (!filter && mode === 'decode') {
   for (const s of manifest.songs) {
     const r = await measured(
       `window.__pulseCodecs.compareSongStream(${JSON.stringify(`${BASE}personal/${s.id}.mp3`)}, ${JSON.stringify(BASE + s.reference.file)}, ${JSON.stringify(s.reference)})`,
