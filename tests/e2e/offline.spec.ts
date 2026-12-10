@@ -19,6 +19,7 @@ test('loads without requesting any other origin', async ({
   await page.goto('/')
   await expect(page.getByRole('heading', { name: 'Pulse', level: 1 })).toBeVisible()
   // The system check exercises workers, audio and storage APIs; wait for it to finish.
+  await page.getByText('System check').click() // folded away under the song controls
   await expect(page.getByRole('heading', { name: 'Compute' })).toBeVisible()
   // Only Chromium reports service-worker network events; wait for its precache to complete.
   if (browserName === 'chromium') await serviceWorkerReady(page)
@@ -47,6 +48,7 @@ test('keeps working offline after the first visit', async ({ page, context, brow
   await page.reload()
   await expect(page.getByRole('heading', { name: 'Pulse', level: 1 })).toBeVisible()
   // The worker script must come from the precache too, or the system check can't finish.
+  await page.getByText('System check').click()
   await expect(page.getByRole('heading', { name: 'Compute' })).toBeVisible()
   await expect(
     page.locator('dt', { hasText: /^Module worker$/ }).locator('xpath=following-sibling::dd[1]'),

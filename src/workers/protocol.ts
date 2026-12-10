@@ -4,7 +4,9 @@
  * (WebWorker) can import it.
  */
 import type { RawBeats } from '../core/analysis/engine'
-import type { BeatMap } from '../core/beatmap/types'
+import type { BeatMap, ClickSound } from '../core/beatmap/types'
+import type { ClickEvent } from '../core/click/events'
+import type { ClickLevels } from '../core/click/render'
 import type { EssentiaMethod } from '../core/analysis/essentia-engine'
 import type { DecodedSong } from '../core/decode/sink'
 import type { WasmFeatures } from '../core/wasm-features'
@@ -127,3 +129,25 @@ export type DecodeResponse =
       /** 'format': the file uses something Pulse can't read (named in `message`). */
       kind: 'format' | 'decode'
     }
+
+// ── Export worker (SPEC §6.5, FR-X1–X2) ──────────────────────────────────────────────────────
+
+export interface ExportRequest {
+  type: 'export'
+  id: number
+  /** The playback copy (copied in: the page keeps its own for playback). */
+  playback: Int16Array[]
+  rate: number
+  events: ClickEvent[]
+  sound: ClickSound
+  levels: ClickLevels
+  mode: 'click' | 'mix' | 'split'
+  splitClickSide: 'L' | 'R'
+  musicGainDb: number
+  clickGainDb: number
+  bits: 16 | 24
+}
+
+export type ExportResponse =
+  | { type: 'exported'; id: number; wav: ArrayBuffer; renderMs: number }
+  | { type: 'error'; id: number; message: string }

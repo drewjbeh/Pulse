@@ -83,15 +83,17 @@ Goal: on desktop and the Pixel, *open a song → get a click → hear it → exp
   - **Fixed-grid fit** (least squares) with **tempo change points**, and **mode suggestion**;
   - **downbeat heuristic v1**: beat-synchronous low-band energy (adaptive weight), **snare backbeat**, onset strength and chroma change; meters {2, 3, 4} × phase; meter confidence;
   - accent default and **beats-only** fallback.
-- **Click renderer:** samples placed at exact sample offsets, accent on or off, subdivisions.
-- **Playback v0:** two `AudioBufferSourceNode`s (music and a pre-rendered click) started together at 100% speed. This is temporary until M4.
-- **Export v0:** click / mix / split → WAV 16-bit in the export worker → download.
-- **Minimal UI:** open, stage indicator, BPM and meter readout, Fixed/Follow toggle, accent switch, play/stop, export.
+- ✅ **Click renderer:** samples placed at exact sample offsets, accent on or off, subdivisions (`core/click/`: Fixed-grid and Follow beats, four synthesized sounds, chunked rendering).
+- ✅ **Playback v0:** the music as one `AudioBufferSourceNode`, the click as short buffers started on the audio clock a second ahead (`app/player.ts`; no 159 MB pre-rendered click for long songs). 100% speed; temporary until M4.
+- ✅ **Export v0:** click / mix / split → WAV 16-bit in the export worker (`core/export/`, peak-scaled so it never clips) → save dialog or download; the APK writes to its cache in pieces and opens the share sheet.
+- ✅ **Minimal UI:** open (picker or drop), stage indicator, BPM and meter readout, Fixed/Follow toggle, accent switch, subdivision, sound, volumes, play/stop, export. e2e: `tests/e2e/song.spec.ts` (synthetic groove: open → 4/4 at its tempo → play → export).
 - **Tests:**
   - synthetic fixtures (generated pulse trains at known BPM, with drift, accented 3/4 and 4/4) as unit tests for grid-fit, mode-suggest, the downbeat heuristic and click placement;
   - golden-file tests for the WAV encoder.
 
 **Exit:** on the Pixel, a real song gives an audibly correct click mix, exported as WAV.
+
+**Status 2026-12-10:** everything above runs on desktop (the six seed songs open, analyze in 5–15 s, play and export). Open: the Pixel run (import memory, then your listening check for the exit), and two tuning findings for M2/M3: the downbeat phase (beat 1 vs 3) is often unclear on dense mixes, so 4 of 6 seed songs fall back to beats only although 4/4 itself is clear; and 5 of 6 are suggested Follow (thresholds untested against ground truth).
 
 ---
 
