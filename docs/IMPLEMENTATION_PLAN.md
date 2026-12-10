@@ -77,7 +77,7 @@ Goal: on desktop and the Pixel, *open a song → get a click → hear it → exp
   - ✅ WAV and AIFF/AIFF-C read by Pulse's own parser (`core/decode/pcm.ts`: integer, float, µ-law/A-law); `decodeAudioData` for short files and as the fallback; routing in `core/decode/route.ts`, the whole import in `app/import.ts` (2026-12-10);
   - ✅ format sniffing from the first bytes, so errors name the format (ALAC, unknown, damaged, not audio); a check of the length before decoding (header or `<audio>` metadata) and after (truncation); a decode timeout (30 s without progress). Desktop: Chrome and WebKit import every fixture exactly except the file-inherent cases; error fixtures from `scripts/decode-matrix/error-fixtures.mjs`. **Open: re-measure the hybrid's memory on the Pixel** (`MODE=import scripts/decode-matrix/pixel.mjs`);
   - then transfer to the analysis worker.
-- **Analysis worker:** `EssentiaEngine` implements `BeatEngine` (done in S1). The app terminates the worker after each analysis, because the WASM heap never shrinks (S1). Post-processing produces the BeatMap:
+- **Analysis worker:** `EssentiaEngine` implements `BeatEngine` (done in S1). The app terminates the worker after each analysis, because the WASM heap never shrinks (S1). ✅ Post-processing produces the BeatMap (`core/analysis/post/`, 2026-12-10; synthetic tests, and Essentia end to end on synthetic 4/4 and 3/4; weights and thresholds tuned in M2/M3):
   - tempo candidates from Essentia's estimates;
   - **pulse-level consistency** (FR-A9);
   - **Fixed-grid fit** (least squares) with **tempo change points**, and **mode suggestion**;

@@ -1,0 +1,137 @@
+import type { Beat, BeatMap, BpmCandidate, Section } from '../../beatmap/types'
+import { ANALYSIS_SAMPLE_RATE, type RawBeats } from '../engine'
+import { beatFeatures, detectMeter, type MeterResult } from './downbeat'
+import { beatJitter, fitSections, suggestMode } from './grid'
+import { normalizePulse } from './pulse'
+
+/**
+ * Pulse's post-processing (SPEC §6.4): raw engine beats → BeatMap.
+ * 1. pulse-level consistency (FR-A9);
+ * 2. downbeats and meter from the audio (FR-A3), beats only below the confidence threshold (FR-A7);
+ * 3. tempo sections for Fixed mode and the Fixed/Follow suggestion (FR-A2);
+ * 4. tempo candidates (FR-A4) and the confidence.
+ */
+
+/** FR-A7: below this meter confidence the song is shown as beats only (tuned in M2). */
+export const METER_CONFIDENCE_MIN = 0.5
+
+/** FR-A4: the one-tap tempo fixes, as factors of the detected tempo. */
+const CANDIDATE_FACTORS = [2, 0.5, 1.5, 2 / 3] as const
+const TEMPO_RANGE = { min: 40, max: 260 } as const // FR-A8
+
+export interface BuildOptions {
+  engine: string
+  /** The song's own rate (the analysis copy is always 44.1 kHz). */
+  sourceSampleRate: number
+  durationSec: number
+}
+
+export interface BuildResult {
+  beatMap: BeatMap
+  meter: MeterResult | null
+  /** Milliseconds per stage, for the benchmark (§9.2). */
+  timings: { pulseMs: number; meterMs: number; gridMs: number }
+}
+
+/**
+ * Tempo candidates: the detected tempo first, then ×2, ×½, ×3/2 and ×2/3 within the tempo range,
+ * each scored by how much of the engine's own tempo estimates support it (FR-A4). ×2 always
+ * stays: a half-tempo result looks like an ordinary song (FR-A8).
+ */
+export function tempoCandidates(bpm: number, estimates: readonly BpmCandidate[]): BpmCandidate[] {
+  if (!(bpm > 0)) return []
+  const total = estimates.reduce((sum, e) => sum + Math.max(0, e.score), 0) || 1
+  const support = (target: number) =>
+    estimates
+      .filter((e) => Math.abs(e.bpm / target - 1) <= 0.04)
+      .reduce((sum, e) => sum + Math.max(0, e.score), 0) / total
+  const candidates: BpmCandidate[] = [{ bpm, score: 1 }]
+  for (const factor of CANDIDATE_FACTORS) {
+    const target = bpm * factor
+    if (target < TEMPO_RANGE.min || target > TEMPO_RANGE.max) continue
+    candidates.push({ bpm: target, score: Math.min(0.99, support(target)) })
+  }
+  // Stable sort: on equal support, ×2 (listed first) stays ahead.
+  return candidates.sort((a, b) => b.score - a.score)
+}
+
+/** For engines without a confidence (degara): beat regularity, 1 for a perfect grid. */
+export function regularityConfidence(beats: readonly number[], interval: number): number {
+  if (beats.length < 8 || !(interval > 0)) return 0
+  return Math.exp(-beatJitter(beats) / interval / 0.03)
+}
+
+const round = (value: number, digits: number) => Math.round(value * 10 ** digits) / 10 ** digits
+
+export function buildBeatMap(
+  raw: RawBeats,
+  audio: Float32Array,
+  options: BuildOptions,
+): BuildResult {
+  const empty: BeatMap = {
+    version: 1,
+    sourceSampleRate: options.sourceSampleRate,
+    duration: options.durationSec,
+    mode: 'follow',
+    suggestedMode: 'follow',
+    engine: options.engine,
+    globalBpm: 0,
+    bpmCandidates: [],
+    sections: [],
+    beats: [],
+    offsetMs: 0,
+    confidence: 0,
+    meterConfidence: 0,
+  }
+  if (raw.beats.length < 4)
+    return { beatMap: empty, meter: null, timings: { pulseMs: 0, meterMs: 0, gridMs: 0 } }
+
+  let started = performance.now()
+  const pulse = normalizePulse(raw.beats)
+  const pulseMs = performance.now() - started
+
+  started = performance.now()
+  const meter = detectMeter(beatFeatures(audio, ANALYSIS_SAMPLE_RATE, pulse.beats))
+  const beatsPerBar = meter.confidence >= METER_CONFIDENCE_MIN ? meter.beatsPerBar : null
+  const meterMs = performance.now() - started
+
+  started = performance.now()
+  const grid = fitSections(pulse.beats, beatsPerBar)
+  const suggestion = suggestMode(pulse.beats, grid)
+  const gridMs = performance.now() - started
+
+  const beats: Beat[] = pulse.beats.map((t, i) => ({
+    t,
+    barPos:
+      beatsPerBar === null
+        ? null
+        : ((((i - meter.phase) % beatsPerBar) + beatsPerBar) % beatsPerBar) + 1,
+  }))
+  const meterValue = beatsPerBar === null ? null : { num: beatsPerBar, den: 4 }
+  const sections: Section[] = grid.map((s, k) => ({
+    // The first section starts with the song; later ones at their first beat.
+    start: k === 0 ? 0 : pulse.beats[s.from]!,
+    meter: meterValue,
+    bpm: round(s.bpm, 3),
+    offset: s.offset,
+  }))
+  // The global tempo: the section covering the most beats.
+  const longest = grid.reduce((a, b) => (b.to - b.from > a.to - a.from ? b : a))
+  const globalBpm = round(longest.bpm, 2)
+  return {
+    beatMap: {
+      ...empty,
+      mode: suggestion.mode,
+      suggestedMode: suggestion.mode,
+      globalBpm,
+      bpmCandidates: tempoCandidates(globalBpm, raw.bpmCandidates),
+      sections,
+      beats,
+      confidence: raw.confidence ?? regularityConfidence(pulse.beats, pulse.interval),
+      meterConfidence: meter.confidence,
+      alternatives: pulse.alternatives,
+    },
+    meter,
+    timings: { pulseMs, meterMs, gridMs },
+  }
+}

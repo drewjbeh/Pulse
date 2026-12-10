@@ -1,11 +1,12 @@
 # Pulse — Technical Specification
 
-**Status:** v0.11 · 2026-12-10 · ready for implementation; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
+**Status:** v0.12 · 2026-12-10 · ready for implementation; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
 **Scope:** Offline smart metronome for practicing musicians. It detects tempo, beats and downbeats in an audio file, builds a click track that follows them, lets you practice with it (loop, slow down, count-in), and exports the click alone or mixed with the original audio.
 
 > Items tagged **[D#]** are confirmed decisions; **[Q#]** are still open. See §12.
 
 ### Changelog
+- **v0.12:** M1 post-processing (`core/analysis/post/`): pulse-level consistency, downbeats and meter, tempo sections, mode suggestion and tempo candidates, run in the analysis worker. Meters 3 and 4 are compared, and 2/4 reads as 4/4 (FR-A3). The BeatMap keeps the FR-A9 alternatives (§7).
 - **v0.11:** Changes from the M1 streaming-decode prototype (see `docs/spikes/2026-12-10-m1-streaming-decode.md`):
   - **D9 decided: hybrid decode.** Long compressed files (AAC/M4A from about 4 minutes, others from about 6; on WebKit everything WebCodecs decodes) stream through Mediabunny + WebCodecs into the analysis and playback copies. 15-minute files stay at +390 to +475 MB on the Pixel. Shorter files use `decodeAudioData`, which is 2–4× faster there (§6.3, §12);
   - the streaming path trims priming and padding from the container's own gapless information, because Mediabunny keeps end padding, assumes FFmpeg's MP3 decoder delay and halves HE-AAC priming. It then matches `decodeAudioData` and ffmpeg to the sample (§6.3);
@@ -90,7 +91,7 @@
   - **Fixed grid:** one constant BPM plus a phase offset (least-squares fit to the detected beats). If the tempo changes in steps (e.g. a slower middle section or a tempo change into a breakdown), change-point detection on the beat intervals splits the song into **tempo sections**, each with its own constant BPM and phase. Each section must last at least 8 bars, and its tempo must differ from its neighbours by at least 3%.
   - **Follow:** beat-by-beat timing that tracks drift and rubato.
   - **Auto-suggest:** if the beat-to-beat tempo deviation stays below a threshold (e.g. a standard deviation of ≤ 1.5% of the inter-beat interval), suggest Fixed; otherwise suggest Follow.
-- **FR-A3** Detect the meter, at least telling 3/4 from 4/4, using Pulse's downbeat heuristic (§6.4). It only tries 2, 3 and 4 beats per bar, so odd meters (5/4, 7/8, …) and compound meters (6/8, 12/8) are never detected; you set those by hand. The result includes a **meter confidence** (0–1): how clearly the best (meter, phase) candidate beats the runner-up.
+- **FR-A3** Detect the meter, at least telling 3/4 from 4/4, using Pulse's downbeat heuristic (§6.4). It compares 3 and 4 beats per bar; 2/4 reads as 4/4, because in a duple meter beats 1 and 3 differ only by bar-level cues, which is what the 4/4 phase decides (M1). Odd meters (5/4, 7/8, …) and compound meters (6/8, 12/8) are never detected; you set those by hand. The result includes a **meter confidence** (0–1): how clearly the best (meter, phase) candidate beats the runner-up.
 - **FR-A7** **Beats-only meter:** the meter can be set to *none*, which means beats without bars. It is used automatically when the meter confidence is below a threshold (initially 0.5, tuned in the benchmark), and can be chosen by hand at any time, for example for odd-meter songs you don't want to annotate. With beats only:
   - the ruler shows beat numbers instead of bar numbers, and loops snap to beats instead of bars;
   - count-in is given in beats (4 or 8) instead of bars;
@@ -230,7 +231,7 @@ File ─► Decode ─► Downmix + resample (mono analysis copy, 44.1 kHz, whic
   - **snare backbeat**: mid-band, noise-like onsets on beats 2 and 4. This is a strong cue in rock, punk and indie;
   - onset strength;
   - chroma change (harmony and riffs tend to change on downbeats).
-  Feature weights are tuned on the personal set. The best (M, p) wins; 6/8 and 12/8 are set by hand. This is expected to be the weakest part, which is why one-tap downbeat shift and meter change exist |
+  Feature weights are tuned on the personal set. The best (M, p) wins; 6/8 and 12/8 are set by hand. M1 implementation (`core/analysis/post/downbeat.ts`): robust standard scores per feature (10th–90th percentile scale), trimmed-mean contrasts, M ∈ {3, 4}; the low band is weighted by its spread across beats. This is expected to be the weakest part, which is why one-tap downbeat shift and meter change exist |
 | Fixed-grid fit and mode suggestion | Pulse | Least-squares line through the beat times, with a tempo-deviation threshold (FR-A2) |
 | Tap-tempo hint | Pulse → Essentia | Narrows `minTempo` / `maxTempo` to ±15% of the tapped BPM (at least 20 BPM wide) and re-runs. Above 200 BPM it uses half the tapped BPM, then doubles (FR-A6) |
 | Pulse-level consistency (FR-A9) | Pulse | Detects ×2, ×½ and ×3⁄2 jumps in the beat intervals and normalizes them to the dominant level |
@@ -311,6 +312,8 @@ interface BeatMap {
   offsetMs: number;            // global nudge
   confidence: number;          // 0..1, beat tracking (from the engine, or computed by Pulse if it has none)
   meterConfidence: number;     // 0..1, downbeat/meter heuristic (FR-A3)
+  alternatives?: { start: number; end: number; factor: number; tracked: number[] }[];
+                               // ranges counted at another pulse level, re-expressed (FR-A9); restorable (FR-E3)
 }
 
 interface ClickSettings {

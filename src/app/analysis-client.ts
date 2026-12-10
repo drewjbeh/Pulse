@@ -1,4 +1,5 @@
-import type { RawBeats } from '../core/analysis/engine'
+import { ANALYSIS_SAMPLE_RATE, type RawBeats } from '../core/analysis/engine'
+import type { BeatMap } from '../core/beatmap/types'
 import type { EssentiaMethod } from '../core/analysis/essentia-engine'
 import type {
   AnalysisRequest,
@@ -10,7 +11,9 @@ import type {
 export interface AnalysisResult {
   engine: string
   raw: RawBeats
+  beatMap: BeatMap
   analyzeMs: number
+  postMs: { pulseMs: number; meterMs: number; gridMs: number }
   info: EngineInfo
 }
 
@@ -18,6 +21,9 @@ export interface AnalyzeOptions {
   method?: EssentiaMethod
   minBpm?: number
   maxBpm?: number
+  /** Recorded in the BeatMap; default 44.1 kHz and the analysis copy's length. */
+  sourceSampleRate?: number
+  durationSec?: number
 }
 
 type Pending = { resolve: (response: AnalysisResponse) => void; reject: (error: Error) => void }
@@ -90,6 +96,8 @@ export class AnalysisClient {
       id: this.nextId++,
       audio,
       method: options.method ?? 'multifeature',
+      sourceSampleRate: options.sourceSampleRate ?? ANALYSIS_SAMPLE_RATE,
+      durationSec: options.durationSec ?? audio.length / ANALYSIS_SAMPLE_RATE,
       ...(options.minBpm !== undefined && { minBpm: options.minBpm }),
       ...(options.maxBpm !== undefined && { maxBpm: options.maxBpm }),
     }
@@ -99,7 +107,9 @@ export class AnalysisClient {
     return {
       engine: response.engine,
       raw: response.raw,
+      beatMap: response.beatMap,
       analyzeMs: response.analyzeMs,
+      postMs: response.postMs,
       info: response.info,
     }
   }

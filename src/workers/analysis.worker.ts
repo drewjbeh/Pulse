@@ -1,8 +1,10 @@
 import { EssentiaEngine, type EssentiaLike } from '../core/analysis/essentia-engine'
+import { buildBeatMap } from '../core/analysis/post/build'
 import type { AnalysisRequest, AnalysisResponse, EngineInfo } from './protocol'
 
 /**
- * Analysis worker: runs Essentia off the main thread.
+ * Analysis worker: runs Essentia off the main thread, then Pulse's post-processing (pulse level,
+ * downbeats and meter, tempo sections; core/analysis/post), which needs the same audio.
  *
  * Must stay a URL-loaded module worker (never `?worker&inline` or blob:): Essentia's embind glue
  * generates code with `new Function`, which the page CSP forbids in blob: workers (SPEC §6.4).
@@ -61,7 +63,21 @@ scope.onmessage = async (event: MessageEvent<AnalysisRequest>) => {
       ...(request.maxBpm !== undefined && { maxBpm: request.maxBpm }),
     })
     const analyzeMs = performance.now() - start
-    reply({ type: 'result', id: request.id, engine: engine.id, raw, analyzeMs, info: info() })
+    const { beatMap, timings } = buildBeatMap(raw, request.audio, {
+      engine: engine.id,
+      sourceSampleRate: request.sourceSampleRate,
+      durationSec: request.durationSec,
+    })
+    reply({
+      type: 'result',
+      id: request.id,
+      engine: engine.id,
+      raw,
+      beatMap,
+      analyzeMs,
+      postMs: timings,
+      info: info(),
+    })
   } catch (error) {
     reply({
       type: 'error',

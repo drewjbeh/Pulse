@@ -4,6 +4,7 @@
  * (WebWorker) can import it.
  */
 import type { RawBeats } from '../core/analysis/engine'
+import type { BeatMap } from '../core/beatmap/types'
 import type { EssentiaMethod } from '../core/analysis/essentia-engine'
 import type { DecodedSong } from '../core/decode/sink'
 import type { WasmFeatures } from '../core/wasm-features'
@@ -30,6 +31,9 @@ export interface AnalyzeRequest {
   method: EssentiaMethod
   minBpm?: number
   maxBpm?: number
+  /** The song's own rate and length, recorded in the BeatMap. */
+  sourceSampleRate: number
+  durationSec: number
 }
 
 export type AnalysisRequest = LoadRequest | AnalyzeRequest
@@ -49,7 +53,11 @@ export type AnalysisResponse =
       id: number
       engine: string
       raw: RawBeats
+      /** Raw beats after Pulse's post-processing (pulse level, meter, sections, mode). */
+      beatMap: BeatMap
       analyzeMs: number
+      /** Post-processing time per stage. */
+      postMs: { pulseMs: number; meterMs: number; gridMs: number }
       info: EngineInfo
     }
   | { type: 'error'; id: number; message: string }

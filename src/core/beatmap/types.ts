@@ -55,6 +55,21 @@ export interface BeatMap {
   confidence: number
   /** 0..1, downbeat/meter heuristic (FR-A3). */
   meterConfidence: number
+  /**
+   * Ranges the tracker counted at another pulse level, re-expressed at the dominant one (FR-A9).
+   * Each can be restored in one tap (FR-E3).
+   */
+  alternatives?: PulseAlternative[]
+}
+
+export interface PulseAlternative {
+  /** First and last tracked beat of the range, seconds. */
+  start: number
+  end: number
+  /** Tracked interval ÷ dominant interval: 2 (half time), 0.5 (double time), 1.5 or 2/3. */
+  factor: number
+  /** The tracked beats, ends included: restoring them undoes the normalization. */
+  tracked: number[]
 }
 
 export type ClickSound = 'woodblock' | 'beep' | 'sidestick' | 'cowbell'

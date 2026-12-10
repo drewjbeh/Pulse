@@ -19,6 +19,12 @@ export interface DrumTrackOptions {
    * onset lets a whole-pattern shift by half a beat match too.
    */
   offbeatHats?: boolean
+  /** Beats before the first downbeat (a pickup), 0 to beatsPerBar − 1. Default 0. */
+  pickupBeats?: number
+  /** Kick on every beat (four-on-the-floor) instead of beats 1 and 3. Default false. */
+  kickEveryBeat?: boolean
+  /** Kick gain on the downbeat relative to the other kicks (a bar-level cue). Default 1. */
+  downbeatKickGain?: number
 }
 
 export interface DrumTrack {
@@ -78,9 +84,9 @@ function hiHat(sampleRate: number, noise: () => number): Float32Array {
   return out
 }
 
-function mixAt(target: Float32Array, sound: Float32Array, start: number): void {
+function mixAt(target: Float32Array, sound: Float32Array, start: number, gain = 1): void {
   const end = Math.min(target.length, start + sound.length)
-  for (let i = start; i < end; i++) target[i]! += sound[i - start]!
+  for (let i = start; i < end; i++) target[i]! += gain * sound[i - start]!
 }
 
 export function renderDrumTrack(options: DrumTrackOptions): DrumTrack {
@@ -92,6 +98,9 @@ export function renderDrumTrack(options: DrumTrackOptions): DrumTrack {
     driftPercent = 0,
     seed = 1,
     offbeatHats = true,
+    pickupBeats = 0,
+    kickEveryBeat = false,
+    downbeatKickGain = 1,
   } = options
   if (!(bpm > 0) || !(durationSec > 0)) throw new RangeError('bpm and durationSec must be positive')
 
@@ -113,12 +122,13 @@ export function renderDrumTrack(options: DrumTrackOptions): DrumTrack {
   while (t < durationSec - 0.5 / sampleRate) {
     const progress = t / durationSec
     const beatLength = 60 / (bpm * (1 + (driftPercent / 100) * progress))
-    const position = beatIndex % beatsPerBar
+    const position = (beatIndex + beatsPerBar - (pickupBeats % beatsPerBar)) % beatsPerBar
     beats.push(t)
     if (position === 0) downbeats.push(t)
 
     const at = (time: number) => Math.round(time * sampleRate)
-    if (position === 0 || (beatsPerBar === 4 && position === 2)) mixAt(samples, sounds.kick, at(t))
+    if (kickEveryBeat || position === 0 || (beatsPerBar === 4 && position === 2))
+      mixAt(samples, sounds.kick, at(t), position === 0 ? downbeatKickGain : 1)
     if (position % 2 === 1) mixAt(samples, sounds.snare, at(t))
     mixAt(samples, sounds.hat, at(t))
     if (offbeatHats) mixAt(samples, sounds.hat, at(t + beatLength / 2))
