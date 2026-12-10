@@ -54,9 +54,15 @@ describe('chooseDecodePath', () => {
     expect(chooseDecodePath({ ...base, kind: 'aiff', canStream: false })).toBe('pcm')
     expect(chooseDecodePath({ ...base, kind: 'wav' })).toBe('pcm')
   })
-  it('streams long files: AAC from 4 minutes, others from 6', () => {
-    expect(chooseDecodePath({ ...base, durationSec: 359 })).toBe('native')
-    expect(chooseDecodePath({ ...base, durationSec: 360 })).toBe('stream')
+  it('streams long files: Opus from 3 minutes, AAC from 4, others from 5', () => {
+    expect(chooseDecodePath({ ...base, durationSec: 299 })).toBe('native')
+    expect(chooseDecodePath({ ...base, durationSec: 300 })).toBe('stream')
+    expect(chooseDecodePath({ ...base, kind: 'ogg', codec: 'opus', durationSec: 179 })).toBe(
+      'native',
+    )
+    expect(chooseDecodePath({ ...base, kind: 'ogg', codec: 'opus', durationSec: 180 })).toBe(
+      'stream',
+    )
     expect(chooseDecodePath({ ...base, kind: 'mp4', codec: 'aac', durationSec: 239 })).toBe(
       'native',
     )

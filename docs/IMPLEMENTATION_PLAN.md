@@ -73,9 +73,9 @@ Goal: on desktop and the Pixel, *open a song → get a click → hear it → exp
   - ✅ **streaming-decode prototype on the Pixel** (D9), done 2026-12-10 (`docs/spikes/2026-12-10-m1-streaming-decode.md`):
     - built: decode worker (Mediabunny + WebCodecs), `DecodeSink`, streaming resampler and gapless readers;
     - results: sample-exact against `decodeAudioData` in Chromium and the WebView, ffmpeg-exact on the seed songs everywhere; 15-minute files at +390 to +475 MB on the Pixel;
-    - **D9 decided: hybrid**: stream AAC/M4A from about 4 min, other compressed formats from about 6, and AAC on WebKit; `decodeAudioData` below that. The integrated import re-measures the thresholds;
+    - **D9 decided: hybrid**: stream Opus from 3 min, AAC/M4A from 4, other compressed formats from 5 (measured on the Pixel), and AAC on WebKit; `decodeAudioData` below that. The integrated import re-measures the thresholds;
   - ✅ WAV and AIFF/AIFF-C read by Pulse's own parser (`core/decode/pcm.ts`: integer, float, µ-law/A-law); `decodeAudioData` for short files and as the fallback; routing in `core/decode/route.ts`, the whole import in `app/import.ts` (2026-12-10);
-  - ✅ format sniffing from the first bytes, so errors name the format (ALAC, unknown, damaged, not audio); a check of the length before decoding (header or `<audio>` metadata) and after (truncation); a decode timeout (30 s without progress). Desktop: Chrome and WebKit import every fixture exactly except the file-inherent cases; error fixtures from `scripts/decode-matrix/error-fixtures.mjs`. **Open: re-measure the hybrid's memory on the Pixel** (`MODE=import scripts/decode-matrix/pixel.mjs`);
+  - ✅ format sniffing from the first bytes, so errors name the format (ALAC, unknown, damaged, not audio); a check of the length before decoding (header or `<audio>` metadata) and after (truncation); a decode timeout (30 s without progress). Desktop: Chrome and WebKit import every fixture exactly except the file-inherent cases; error fixtures from `scripts/decode-matrix/error-fixtures.mjs`. Pixel (2026-12-10, `MODE=import scripts/decode-matrix/pixel.mjs`): every fixture and error file behaves as in desktop Chrome; memory led to lower thresholds (Opus 3, AAC 4, others 5 min) and to NFR-6 being missed by up to 60 MB for 15-minute MP3/Opus (SPEC §11);
   - then transfer to the analysis worker.
 - **Analysis worker:** `EssentiaEngine` implements `BeatEngine` (done in S1). The app terminates the worker after each analysis, because the WASM heap never shrinks (S1). ✅ Post-processing produces the BeatMap (`core/analysis/post/`, 2026-12-10; synthetic tests, and Essentia end to end on synthetic 4/4 and 3/4; weights and thresholds tuned in M2/M3):
   - tempo candidates from Essentia's estimates;
@@ -93,7 +93,7 @@ Goal: on desktop and the Pixel, *open a song → get a click → hear it → exp
 
 **Exit:** on the Pixel, a real song gives an audibly correct click mix, exported as WAV.
 
-**Status 2026-12-10:** everything above runs on desktop (the six seed songs open, analyze in 5–15 s, play and export). Open: the Pixel run (import memory, then your listening check for the exit), and two tuning findings for M2/M3: the downbeat phase (beat 1 vs 3) is often unclear on dense mixes, so 4 of 6 seed songs fall back to beats only although 4/4 itself is clear; and 5 of 6 are suggested Follow (thresholds untested against ground truth).
+**Status 2026-12-10:** everything above runs on desktop (the six seed songs open, analyze in 5–15 s, play and export). Open: your listening check on the Pixel for the exit (the import run on the Pixel is done), and two tuning findings for M2/M3: the downbeat phase (beat 1 vs 3) is often unclear on dense mixes, so 4 of 6 seed songs fall back to beats only although 4/4 itself is clear; and 5 of 6 are suggested Follow (thresholds untested against ground truth).
 
 ---
 

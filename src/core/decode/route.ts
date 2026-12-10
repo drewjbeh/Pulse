@@ -14,11 +14,12 @@ export type DecodePath = 'pcm' | 'stream' | 'native'
 export const MAX_DURATION_SEC = 15 * 60 + 1
 
 /**
- * From these lengths on, compressed files stream (M1 prototype): `decodeAudioData` grows about
- * 77 MB a minute for AAC and 44 for the others on the Pixel, plus 21 for Pulse's copies, against
- * about 430 MB of room under NFR-6.
+ * From these lengths on, compressed files stream (measured on the Pixel in M1, NFR-6 counts the
+ * page's ~180–210 MB baseline): `decodeAudioData` plus Pulse's copies peaked at +300 MB for a
+ * 4-minute MP3 or FLAC (about 75 MB a minute), +406 MB for 4 minutes of Opus and, in S4, 77 MB a
+ * minute for AAC, against about 400 MB of room.
  */
-export const STREAM_FROM_SEC = { aac: 4 * 60, other: 6 * 60 } as const
+export const STREAM_FROM_SEC = { aac: 4 * 60, opus: 3 * 60, other: 5 * 60 } as const
 
 export interface RouteInput {
   kind: AudioKind
@@ -46,9 +47,14 @@ export function chooseDecodePath({
   if (kind === 'wav' || kind === 'aiff') return 'pcm'
   if (!canStream) return 'native'
   if (webkit) return 'stream'
-  const aac = codec === 'aac' || kind === 'adts'
   if (durationSec === null) return 'stream' // unknown length: the memory-safe path
-  return durationSec >= (aac ? STREAM_FROM_SEC.aac : STREAM_FROM_SEC.other) ? 'stream' : 'native'
+  const limit =
+    codec === 'aac' || kind === 'adts'
+      ? STREAM_FROM_SEC.aac
+      : codec === 'opus'
+        ? STREAM_FROM_SEC.opus
+        : STREAM_FROM_SEC.other
+  return durationSec >= limit ? 'stream' : 'native'
 }
 
 /**

@@ -3,7 +3,7 @@
 **Question (plan M1, first import item):** can Pulse decode long songs chunk by chunk, writing the mono 44.1 kHz analysis copy and a 16-bit playback copy, so that a 15-minute song stays under NFR-6 (600 MB) on the Pixel? Does the result match `decodeAudioData` to the sample on the S4 fixtures, and ffmpeg on the seed songs? Then decide D9 and the length threshold.
 
 **Short answer:**
-- **Yes on memory:** 15-minute files peak at **+390 to +475 MB** on the Pixel, against S4's `decodeAudioData` at +640 to +1 480. The 24-bit 96 kHz FLAC is the outlier at +572 MB, because its playback copy is kept at 96 kHz.
+- **Much better on memory, but not quite NFR-6:** 15-minute files peak at **+390 to +475 MB** above the page's baseline on the Pixel, against S4's `decodeAudioData` at +640 to +1 480. *Correction (same day): the baseline is about 180–210 MB and NFR-6 counts it (as S4 did), so that is about 570–690 MB in all, see "Integrated import on the Pixel" below.*
 - **Yes on timing**, once Pulse corrects what Mediabunny doesn't handle (below):
   - **the six seed songs** decode identically to ffmpeg, to the sample, in Chrome, WebKit and the Pixel's WebView;
   - **Chrome and the Pixel:** every S4 fixture both paths can decode is identical to `decodeAudioData`, except WebM Opus, which is 67 samples (1.5 ms) longer at the end;
@@ -112,6 +112,24 @@ Desktop results (`MODE=import scripts/decode-matrix/desktop.mjs`, `truth.mjs`):
 | Random bytes behind an ID3 tag | "MP3 … couldn't be decoded" |
 
 Still open: the same run on the Pixel, to confirm the hybrid's memory below the thresholds.
+
+## Integrated import on the Pixel (same day)
+
+`MODE=import scripts/decode-matrix/pixel.mjs`: every fixture and error file behaves as in desktop Chrome (exact on 53 of 59 decoded; the same file-inherent exceptions; every error named).
+
+Memory (peak above the page's baseline of about 175–210 MB; NFR-6 is under 600 MB in all):
+
+| File | Path | Above baseline | In all |
+|---|---|---|---|
+| 4-min MP3 / FLAC / Vorbis | native | +284 to +302 MB | 475–490 MB |
+| 4-min Opus | native | +406 MB | 593 MB |
+| 4-min M4A / WAV | stream / pcm | +139 / +128 MB | 330–340 MB |
+| 15-min WAV / M4A / FLAC 16-bit | pcm / stream | +360 / +396 / +388 MB | 551–588 MB |
+| 15-min MP3 44.1 / 48 kHz, Opus | stream | +459 / +455 / +420 MB | 605–661 MB |
+| 15-min FLAC 24-bit 96 kHz | stream | +566 MB | 778 MB |
+
+- **Thresholds lowered:** Opus from 3 minutes, AAC/M4A from 4, others from 5 (were 4 and 6). `decodeAudioData` plus the copies grow about 75 MB a minute for MP3 and FLAC and 100 for Opus.
+- **NFR-6 is missed for 15-minute MP3 and Opus by up to 60 MB**, and more for 48 and 96 kHz sources. The floor is the baseline plus the two copies (318 MB at 44.1 kHz); the harness also holds the fetched file (36 MB for the MP3; a picked file is disk-backed). Options are in SPEC §11.
 
 ## Reproducing
 
