@@ -30,9 +30,11 @@ bench/codecs/
 bench/datasets/data/
 bench/results/
 bench/.venv/
+bench/dist/
 
 # OS / editor
 .DS_Store
 .idea/
 .vscode/*
 !.vscode/extensions.json
+__pycache__/

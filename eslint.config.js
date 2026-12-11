@@ -18,6 +18,8 @@ export default defineConfig(
     'playwright-report/',
     'test-results/',
     'bench/datasets/data/',
+    'bench/dist/',
+    'bench/.venv/',
     'bench/personal/',
     'bench/codecs/',
     'bench/results/',

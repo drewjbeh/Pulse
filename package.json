@@ -11,7 +11,7 @@
     "dev": "vite",
     "build": "vite build && node scripts/check-precache.mjs",
     "preview": "vite preview",
-    "check": "svelte-check --tsconfig ./tsconfig.app.json && tsc -p tsconfig.worker.json && tsc -p tsconfig.worklet.json && tsc -p tsconfig.core.json && tsc -p tsconfig.test.json && tsc -p tsconfig.node.json",
+    "check": "svelte-check --tsconfig ./tsconfig.app.json && tsc -p tsconfig.worker.json && tsc -p tsconfig.worklet.json && tsc -p tsconfig.core.json && tsc -p tsconfig.test.json && tsc -p tsconfig.node.json && tsc -p tsconfig.bench.json",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -23,7 +23,10 @@
     "cap:sync": "pnpm build && cap sync android",
     "android:build": "pnpm cap:sync && bash -c 'source scripts/env.sh && cd android && ./gradlew assembleDebug'",
     "android:install": "bash -c 'source scripts/env.sh && adb install -r android/app/build/outputs/apk/debug/app-debug.apk'",
-    "android:run": "pnpm android:build && pnpm android:install && bash -c 'source scripts/env.sh && adb shell monkey -p app.pulse.metronome -c android.intent.category.LAUNCHER 1'"
+    "android:run": "pnpm android:build && pnpm android:install && bash -c 'source scripts/env.sh && adb shell monkey -p app.pulse.metronome -c android.intent.category.LAUNCHER 1'",
+    "bench:build": "node bench/build.mjs",
+    "bench:run": "node bench/build.mjs && node bench/dist/run.js",
+    "bench:score": "bench/.venv/bin/python bench/score.py"
   },
   "devDependencies": {
     "@capacitor/cli": "~9.1.0",

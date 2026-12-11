@@ -105,6 +105,8 @@ Carried into M2/M3:
 
 ### M2 — Benchmark, gate A (public data and speed) · **S–M**
 
+**Status 2026-12-11** (`docs/bench/2026-12-11-m2-gate-a.md`): datasets, runner and scoring built; Ballroom + GTZAN (1 683 tracks) run with both methods. **Gate A accuracy fails** (beat F 0.79–0.80, Acc2 92–94%), mostly from tempo octaves (perfect octave choice: 0.88). `degara` is as accurate as `multifeature` and 5× faster. Open: the speed and memory half on the Pixel, and the branch decision (M2b ONNX spike or an octave cue first).
+
 - `bench/datasets/`: scripts that fetch and arrange Ballroom, GTZAN-Rhythm, Hainsworth and SMC (audio plus annotations), local only and gitignored.
 - `bench/run.ts`: Node runner that uses the **same `core/analysis` code** as the worker → `results/<engine>/<track>.json`. It runs both `multifeature` and `degara`.
 - `bench/score.py` (venv, `mir_eval`): beat F, CMLt/AMLt, Acc1/Acc2, downbeat F → a Markdown report broken down by dataset and genre, saved to `docs/bench/`.
