@@ -93,7 +93,13 @@ Goal: on desktop and the Pixel, *open a song → get a click → hear it → exp
 
 **Exit:** on the Pixel, a real song gives an audibly correct click mix, exported as WAV.
 
-**Status 2026-12-10:** everything above runs on desktop (the six seed songs open, analyze in 5–15 s, play and export). Open: your listening check on the Pixel for the exit (the import run on the Pixel is done), and two tuning findings for M2/M3: the downbeat phase (beat 1 vs 3) is often unclear on dense mixes, so 4 of 6 seed songs fall back to beats only although 4/4 itself is clear; and 5 of 6 are suggested Follow (thresholds untested against ground truth).
+**✅ Exit met 2026-12-11:** on the Pixel, the user played a few of their songs with the click and exported a mix; the click sounds right and the export works.
+
+Carried into M2/M3:
+- **Intros before the drums** (heard in *Laid to Rest*): the click is a bit off there. In Fixed mode the section grid could be extended back from where the tracking becomes steady. In Follow mode the click could start at the first confidently tracked beat, or show the intro as low confidence.
+- **Downbeat phase** (beat 1 vs 3) is often unclear on dense mixes: 4 of 6 seed songs fall back to beats only although 4/4 itself is clear. A split meter/phase confidence is proposed, pending the user's decision.
+- **Fixed/Follow:** 5 of 6 seed songs are suggested Follow; check the thresholds against ground truth.
+- **NFR-6** is missed by up to 60 MB for 15-minute MP3/Opus (SPEC §11).
 
 ---
 
