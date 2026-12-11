@@ -19,7 +19,7 @@ export default defineConfig(
     'test-results/',
     'bench/datasets/data/',
     'bench/dist/',
-    'bench/.venv/',
+    'bench/.venv*/',
     'bench/personal/',
     'bench/codecs/',
     'bench/results/',

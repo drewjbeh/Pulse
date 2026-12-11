@@ -15,7 +15,7 @@ await build({
     minify: false,
     rolldownOptions: {
       input: { run: 'bench/src/run.ts', worker: 'bench/src/worker.ts' },
-      external: ['essentia.js'],
+      external: ['essentia.js', 'onnxruntime-web'],
       output: { format: 'es', entryFileNames: '[name].js' },
     },
   },

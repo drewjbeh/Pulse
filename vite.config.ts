@@ -56,13 +56,14 @@ export default defineConfig({
     rolldownOptions: {
       // bench.html: benchmark page for spike S1 and the M2 gate. stretch.html: time-stretch
       // comparison for spike S2. codecs.html: codec matrix for spike S4. mp3.html: MP3 encoders for
-      // spike S5. Shipped (also in the APK) so they run on the Pixel, but not linked from the app.
+      // spike S5. beatthis.html: Beat This! speed (M2b). Shipped (also in the APK) so they run on the Pixel, but not linked from the app.
       input: {
         main: 'index.html',
         bench: 'bench.html',
         stretch: 'stretch.html',
         codecs: 'codecs.html',
         mp3: 'mp3.html',
+        beatthis: 'beatthis.html',
       },
       onLog(level, log, handler) {
         // Essentia's Emscripten build has Node-only branches (require('fs'), `module`) that never

@@ -29,7 +29,7 @@ bench/personal/
 bench/codecs/
 bench/datasets/data/
 bench/results/
-bench/.venv/
+bench/.venv*/
 bench/dist/
 
 # OS / editor
@@ -38,3 +38,4 @@ bench/dist/
 .vscode/*
 !.vscode/extensions.json
 __pycache__/
+bench/beatthis/models/

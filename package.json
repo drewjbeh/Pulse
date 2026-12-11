@@ -61,6 +61,7 @@
     "@mediabunny/mp3-encoder": "1.66.5",
     "essentia.js": "0.1.3",
     "mediabunny": "1.66.5",
+    "onnxruntime-web": "1.31.1",
     "rubberband-wasm": "~3.3.0",
     "signalsmith-stretch": "~1.3.2",
     "wasm-media-encoders": "0.7.0"

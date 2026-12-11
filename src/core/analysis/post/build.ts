@@ -69,6 +69,43 @@ export function regularityConfidence(beats: readonly number[], interval: number)
   return Math.exp(-beatJitter(beats) / interval / 0.03)
 }
 
+/** A beat within this of an engine's downbeat is that downbeat (the ±70 ms of the metrics). */
+const DOWNBEAT_MATCH_SEC = 0.07
+
+/**
+ * Meter from an engine's own downbeats: bar positions count from the latest downbeat (so a
+ * changed or odd bar is followed as the engine heard it), the meter is the most common bar
+ * length, and both confidences are the share of bars of that length.
+ */
+export function meterFromDownbeats(
+  beats: readonly number[],
+  downbeats: readonly number[],
+): MeterResult & { barPositions: number[] } {
+  const isDown = beats.map((t) => downbeats.some((d) => Math.abs(d - t) <= DOWNBEAT_MATCH_SEC))
+  const indices = isDown.flatMap((down, i) => (down ? [i] : []))
+  const lengths = indices.slice(1).map((index, k) => index - indices[k]!)
+  const counts = new Map<number, number>()
+  for (const length of lengths) counts.set(length, (counts.get(length) ?? 0) + 1)
+  const [beatsPerBar = 4, count = 0] = [...counts].sort((a, b) => b[1] - a[1])[0] ?? []
+  const share = lengths.length ? count / lengths.length : 0
+  const first = indices[0] ?? 0
+  const barPositions = beats.map((_, i) => {
+    let last = -1
+    for (const index of indices) if (index <= i) last = index
+    if (last === -1) return ((((i - first) % beatsPerBar) + beatsPerBar) % beatsPerBar) + 1
+    return i - last + 1
+  })
+  return {
+    beatsPerBar,
+    phase: ((first % beatsPerBar) + beatsPerBar) % beatsPerBar,
+    score: share,
+    meterConfidence: share,
+    phaseConfidence: indices.length ? share : 0,
+    candidates: [],
+    barPositions,
+  }
+}
+
 const round = (value: number, digits: number) => Math.round(value * 10 ** digits) / 10 ** digits
 
 export function buildBeatMap(
@@ -100,7 +137,9 @@ export function buildBeatMap(
   const pulseMs = performance.now() - started
 
   started = performance.now()
-  const meter = detectMeter(beatFeatures(audio, ANALYSIS_SAMPLE_RATE, pulse.beats))
+  // An engine that tracks downbeats (Beat This!) is used as it is; otherwise Pulse's heuristic.
+  const fromEngine = raw.downbeats?.length ? meterFromDownbeats(pulse.beats, raw.downbeats) : null
+  const meter = fromEngine ?? detectMeter(beatFeatures(audio, ANALYSIS_SAMPLE_RATE, pulse.beats))
   const beatsPerBar = meter.meterConfidence >= METER_CONFIDENCE_MIN ? meter.beatsPerBar : null
   const meterMs = performance.now() - started
 
@@ -114,7 +153,9 @@ export function buildBeatMap(
     barPos:
       beatsPerBar === null
         ? null
-        : ((((i - meter.phase) % beatsPerBar) + beatsPerBar) % beatsPerBar) + 1,
+        : fromEngine
+          ? fromEngine.barPositions[i]!
+          : ((((i - meter.phase) % beatsPerBar) + beatsPerBar) % beatsPerBar) + 1,
   }))
   const meterValue = beatsPerBar === null ? null : { num: beatsPerBar, den: 4 }
   const sections: Section[] = grid.map((s, k) => ({

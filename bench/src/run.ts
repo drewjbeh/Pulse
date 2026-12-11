@@ -3,13 +3,12 @@ import { availableParallelism } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
-import type { EssentiaMethod } from '../../src/core/analysis/essentia-engine'
-import type { TrackJob, TrackResult } from './analyze'
+import type { BenchMethod, TrackJob, TrackResult } from './analyze'
 
 /**
  * M2 benchmark runner (SPEC §9.2, plan M2): every annotated track of a dataset through the app's
  * pipeline (see analyze.ts) on a pool of worker threads, one Essentia each.
- *   node bench/dist/run.js <ballroom|gtzan> <multifeature|degara> [--limit N] [--jobs N]
+ *   node bench/dist/run.js <ballroom|gtzan> <multifeature|degara|beatthis-<checkpoint>> [--limit N] [--jobs N]
  * Writes bench/results/m2/<method>/<dataset>.json; score it with bench/score.py.
  */
 
@@ -23,10 +22,10 @@ const option = (name: string) => {
 const [dataset = 'ballroom', method = 'multifeature'] = args.filter(
   (a, i) => !a.startsWith('--') && !args[i - 1]?.startsWith('--'),
 )
-const isMethod = (value: string): value is EssentiaMethod =>
-  value === 'multifeature' || value === 'degara'
+const isMethod = (value: string): value is BenchMethod =>
+  value === 'multifeature' || value === 'degara' || value.startsWith('beatthis-')
 if (!isMethod(method)) throw new Error(`unknown method ${method}`)
-const engine: EssentiaMethod = method // narrowed here; closures below would lose the narrowing
+const engine: BenchMethod = method // narrowed here; closures below would lose the narrowing
 const limit = Number(option('limit') ?? Infinity)
 const jobs = Number(option('jobs') ?? Math.max(1, availableParallelism() - 2))
 

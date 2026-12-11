@@ -127,7 +127,8 @@ export function beatFeatures(
 }
 
 export interface MeterCandidate {
-  beatsPerBar: 3 | 4
+  /** 3 or 4 from Pulse's heuristic; an engine's own downbeats may give other bar lengths. */
+  beatsPerBar: number
   /** Index of the first downbeat among the beats, 0 … beatsPerBar − 1. */
   phase: number
   score: number
