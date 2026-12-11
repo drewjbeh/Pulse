@@ -1,11 +1,12 @@
 # Pulse — Technical Specification
 
-**Status:** v0.12 · 2026-12-10 · ready for implementation; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
+**Status:** v0.13 · 2026-12-11 · ready for implementation; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
 **Scope:** Offline smart metronome for practicing musicians. It detects tempo, beats and downbeats in an audio file, builds a click track that follows them, lets you practice with it (loop, slow down, count-in), and exports the click alone or mixed with the original audio.
 
 > Items tagged **[D#]** are confirmed decisions; **[Q#]** are still open. See §12.
 
 ### Changelog
+- **v0.13:** **Q15 decided:** separate meter and phase confidences. A clear 4/4 with an unclear downbeat (beat 1 against beat 3) keeps its bars with the accent off by default, instead of falling back to beats only (FR-A3, FR-A7, FR-C5, §7). On the seed songs: bars on 4 of 6 (was 2). Features are now floored relative to each frame's level and weighted by how much they vary, so a track without rhythm can't produce a confident meter.
 - **v0.12:** M1 post-processing (`core/analysis/post/`): pulse-level consistency, downbeats and meter, tempo sections, mode suggestion and tempo candidates, run in the analysis worker. Meters 3 and 4 are compared, and 2/4 reads as 4/4 (FR-A3). The BeatMap keeps the FR-A9 alternatives (§7).
 - **v0.11:** Changes from the M1 streaming-decode prototype (see `docs/spikes/2026-12-10-m1-streaming-decode.md`):
   - **D9 decided: hybrid decode.** Long compressed files (Opus from 3 minutes, AAC/M4A from 4, others from 5; on WebKit everything WebCodecs decodes) stream through Mediabunny + WebCodecs into the analysis and playback copies. 15-minute files peak at +360 to +460 MB above the page's baseline on the Pixel (550–660 MB in all, §11). Shorter files use `decodeAudioData`, which is 2–4× faster there (§6.3, §12);
@@ -91,8 +92,8 @@
   - **Fixed grid:** one constant BPM plus a phase offset (least-squares fit to the detected beats). If the tempo changes in steps (e.g. a slower middle section or a tempo change into a breakdown), change-point detection on the beat intervals splits the song into **tempo sections**, each with its own constant BPM and phase. Each section must last at least 8 bars, and its tempo must differ from its neighbours by at least 3%.
   - **Follow:** beat-by-beat timing that tracks drift and rubato.
   - **Auto-suggest:** if the beat-to-beat tempo deviation stays below a threshold (e.g. a standard deviation of ≤ 1.5% of the inter-beat interval), suggest Fixed; otherwise suggest Follow.
-- **FR-A3** Detect the meter, at least telling 3/4 from 4/4, using Pulse's downbeat heuristic (§6.4). It compares 3 and 4 beats per bar; 2/4 reads as 4/4, because in a duple meter beats 1 and 3 differ only by bar-level cues, which is what the 4/4 phase decides (M1). Odd meters (5/4, 7/8, …) and compound meters (6/8, 12/8) are never detected; you set those by hand. The result includes a **meter confidence** (0–1): how clearly the best (meter, phase) candidate beats the runner-up.
-- **FR-A7** **Beats-only meter:** the meter can be set to *none*, which means beats without bars. It is used automatically when the meter confidence is below a threshold (initially 0.5, tuned in the benchmark), and can be chosen by hand at any time, for example for odd-meter songs you don't want to annotate. With beats only:
+- **FR-A3** Detect the meter, at least telling 3/4 from 4/4, using Pulse's downbeat heuristic (§6.4). It compares 3 and 4 beats per bar; 2/4 reads as 4/4, because in a duple meter beats 1 and 3 differ only by bar-level cues, which is what the 4/4 phase decides (M1). Odd meters (5/4, 7/8, …) and compound meters (6/8, 12/8) are never detected; you set those by hand. The result includes two confidences (0–1): the **meter confidence**, how clearly the best meter beats the other one, and the **phase confidence**, how clearly the downbeat beats the other placements in that meter (usually beat 1 against beat 3 in 4/4, which dense mixes often leave unclear) **[Q15 — decided 2026-12-11]**.
+- **FR-A7** **Beats-only meter:** the meter can be set to *none*, which means beats without bars. It is used automatically when the meter confidence is below a threshold (initially 0.5, tuned in the benchmark); an unclear downbeat alone keeps the bars, and can be chosen by hand at any time, for example for odd-meter songs you don't want to annotate. With beats only:
   - the ruler shows beat numbers instead of bar numbers, and loops snap to beats instead of bars;
   - count-in is given in beats (4 or 8) instead of bars;
   - MIDI export writes no time-signature event, so DAWs assume 4/4, and the CSV `bar` column is left empty.
@@ -129,7 +130,7 @@
 - **FR-C3** Subdivisions: none, 8ths, triplets, 16ths. Subdivision clicks are interpolated between the detected beats, so they follow drift.
 - **FR-C4** Clicks are rendered sample-accurately (a sample placed at an exact sample offset, not scheduled through timers).
 - **FR-C5** **Downbeat accent on/off.** When on, beat 1 of each bar uses the accent sample and the downbeat level. When off, every beat uses the normal sample and level; subdivisions are unaffected.
-  - **Default after analysis:** on if the meter confidence is at or above the threshold, off otherwise (which also selects a beats-only meter, FR-A7).
+  - **Default after analysis:** on if both the meter and the phase confidence are at or above the threshold. Off otherwise: with an unclear meter the song is beats only (FR-A7); with a clear meter but an unclear downbeat the bars stay, the accent starts off (so it doesn't land on beat 3 half the time), and the UI says the downbeat is uncertain and can be shifted.
   - Setting a meter by hand switches the accent on, since you then know where the bars are. You can still turn it off.
   - The setting applies everywhere the click is used: playback, count-in, audio export and MIDI (with the accent off, every click note has the same velocity).
   - It is saved per session, and the click panel shows it as one large switch.
@@ -311,7 +312,8 @@ interface BeatMap {
   beats: { t: number; barPos: number | null; confidence?: number; userEdited?: boolean }[]; // barPos null when beats only
   offsetMs: number;            // global nudge
   confidence: number;          // 0..1, beat tracking (from the engine, or computed by Pulse if it has none)
-  meterConfidence: number;     // 0..1, downbeat/meter heuristic (FR-A3)
+  meterConfidence: number;     // 0..1, meter (beats per bar) clarity (FR-A3); < 0.5: beats only (FR-A7)
+  phaseConfidence: number;     // 0..1, downbeat placement clarity (FR-A3); < 0.5: accent starts off (FR-C5)
   alternatives?: { start: number; end: number; factor: number; tracked: number[] }[];
                                // ranges counted at another pulse level, re-expressed (FR-A9); restorable (FR-E3)
 }
@@ -480,3 +482,4 @@ Personal-set results are also **reported per slice** (metal, rock/indie, punk, p
 | Q11 | Export at practice speed | Yes (FR-X5) | **decided** |
 | Q12 | Reference device | Google Pixel 6 Pro | **decided** |
 | Q13 | Gate thresholds (§9.2) | As proposed | **decided** |
+| Q15 | Unclear downbeat in a clear meter | Keep the bars, accent off by default, UI says the downbeat is uncertain (separate phase confidence) | **decided** 2026-12-11 |

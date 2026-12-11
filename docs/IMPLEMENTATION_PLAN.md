@@ -97,7 +97,7 @@ Goal: on desktop and the Pixel, *open a song → get a click → hear it → exp
 
 Carried into M2/M3:
 - **Intros before the drums** (heard in *Laid to Rest*): the click is a bit off there. In Fixed mode the section grid could be extended back from where the tracking becomes steady. In Follow mode the click could start at the first confidently tracked beat, or show the intro as low confidence.
-- **Downbeat phase** (beat 1 vs 3) is often unclear on dense mixes: 4 of 6 seed songs fall back to beats only although 4/4 itself is clear. A split meter/phase confidence is proposed, pending the user's decision.
+- **Downbeat phase** (beat 1 vs 3) is often unclear on dense mixes. ✅ Q15 decided and built 2026-12-11: separate meter and phase confidences, so a clear 4/4 keeps its bars with the accent off (bars on 4 of 6 seed songs, was 2). Still to tune: the phase itself (3 of those 4 have an unclear downbeat) and the 0.5 threshold (2 songs sit at 0.44 and 0.47).
 - **Fixed/Follow:** 5 of 6 seed songs are suggested Follow; check the thresholds against ground truth.
 - **NFR-6** is missed by up to 60 MB for 15-minute MP3/Opus (SPEC §11).
 

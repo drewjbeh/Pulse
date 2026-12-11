@@ -22,6 +22,7 @@ function map(
     offsetMs: 0,
     confidence: 1,
     meterConfidence: 1,
+    phaseConfidence: 1,
   }
 }
 

@@ -4,7 +4,7 @@ import { renderDrumTrack } from '../../audio/synth'
 import type { RawBeats } from '../engine'
 import { EssentiaEngine, type EssentiaLike } from '../essentia-engine'
 import { beatFMeasure } from '../evaluate'
-import { buildBeatMap, regularityConfidence, tempoCandidates } from './build'
+import { buildBeatMap, defaultAccent, regularityConfidence, tempoCandidates } from './build'
 
 const options = { engine: 'test', sourceSampleRate: 44_100, durationSec: 40 }
 
@@ -76,14 +76,28 @@ describe('buildBeatMap', () => {
     expect(beatMap.alternatives).toHaveLength(1)
     expect(beatMap.alternatives![0]!.factor).toBe(2)
     expect(beatMap.bpmCandidates[0]!.bpm).toBeCloseTo(120, 1)
+    expect(defaultAccent(beatMap)).toBe(true)
   })
 
-  it('falls back to beats only when the meter is unclear', () => {
-    const track = renderDrumTrack({ bpm: 120, durationSec: 40 }) // no bar-level cue: 1 vs 3 unclear
+  it('keeps 4/4 bars but starts the accent off when beat 1 against beat 3 is unclear', () => {
+    const track = renderDrumTrack({ bpm: 120, durationSec: 40 }) // no bar-level cue
     const { beatMap } = buildBeatMap(raw(track.beats, 120), track.samples, options)
+    expect(beatMap.meterConfidence).toBeGreaterThan(0.5)
+    expect(beatMap.phaseConfidence).toBeLessThan(0.5)
+    expect(beatMap.sections[0]!.meter).toEqual({ num: 4, den: 4 })
+    expect(beatMap.beats.every((b) => b.barPos !== null)).toBe(true)
+    expect(defaultAccent(beatMap)).toBe(false)
+  })
+
+  it('falls back to beats only when even the meter is unclear', () => {
+    // A steady tone: no beat-to-beat pattern at all.
+    const audio = Float32Array.from({ length: 44_100 * 20 }, (_, i) => 0.3 * Math.sin(i / 10))
+    const beats = Array.from({ length: 40 }, (_, k) => 0.25 + k * 0.5)
+    const { beatMap } = buildBeatMap(raw(beats, 120), audio, options)
     expect(beatMap.meterConfidence).toBeLessThan(0.5)
     expect(beatMap.beats.every((b) => b.barPos === null)).toBe(true)
     expect(beatMap.sections[0]!.meter).toBeNull()
+    expect(defaultAccent(beatMap)).toBe(false)
   })
 
   it('returns an empty map when no tempo was found', () => {

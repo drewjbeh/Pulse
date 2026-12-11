@@ -12,7 +12,9 @@ import { PowerSpectrum } from '../../audio/fft'
  *
  * Meters 3 and 4 are compared. 2/4 reads as 4/4: in a duple meter beats 1 and 3 differ only by
  * bar-level cues (harmony, a stronger kick on 1), which is what the 4/4 phase decides. The
- * meter confidence is how clearly the best (meter, phase) beats the runner-up (FR-A3, FR-A7).
+ * meter confidence is how clearly the best meter beats the other (FR-A3, FR-A7); the phase
+ * confidence how clearly its downbeat beats the other phases of that meter (FR-C5). Dense mixes
+ * often show a clear 4/4 with beat 1 and beat 3 hard to tell apart.
  */
 
 export interface BeatFeatures {
@@ -40,10 +42,17 @@ function sum(power: Float64Array, [from, to]: [number, number]) {
 }
 
 /** Mean positive change of log power between two spectra over a band. */
+/**
+ * Mean rise of log power from `before` to `after` over a band. Bins are floored 40 dB below the
+ * louder frame's loudest bin: below that, leakage and noise would make random "onsets".
+ */
 function flux(after: Float64Array, before: Float64Array, [from, to]: [number, number]) {
+  let peak = 0
+  for (let k = 0; k < after.length; k++) peak = Math.max(peak, after[k]!, before[k]!)
+  const floor = peak * 1e-4 + EPSILON
   let total = 0
   for (let k = from; k <= to; k++)
-    total += Math.max(0, Math.log(after[k]! + EPSILON) - Math.log(before[k]! + EPSILON))
+    total += Math.max(0, Math.log(after[k]! + floor) - Math.log(before[k]! + floor))
   return total / (to - from + 1)
 }
 
@@ -101,7 +110,8 @@ export function beatFeatures(
     small.compute(audio, sample - SMALL / 2, at) // centred just after the onset
     const beforeStart = sample - SMALL / 2 - small.size // the frame before it
     small.compute(audio, beforeStart, before)
-    features.low[i] = Math.log(sum(at, lowBand) + EPSILON)
+    // Floored 30 dB below the frame's total, so near-silent low bands don't vary at random.
+    features.low[i] = Math.log(sum(at, lowBand) + 1e-3 * sum(at, allBand) + EPSILON)
     // Before the audio starts that frame is zeros, which would make any onset look huge: missing.
     features.snare[i] = beforeStart < 0 ? NaN : flux(at, before, midBand)
     features.onset[i] = beforeStart < 0 ? NaN : flux(at, before, allBand)
@@ -124,14 +134,33 @@ export interface MeterCandidate {
 }
 
 export interface MeterResult extends MeterCandidate {
-  /** 0–1: how clearly the best candidate beats the runner-up. */
-  confidence: number
+  /** 0–1: how clearly the best meter (3 or 4 beats a bar) beats the other one (FR-A3, FR-A7). */
+  meterConfidence: number
+  /**
+   * 0–1: how clearly the downbeat is on this beat and not another of the same meter, usually two
+   * beats away in 4/4 (beat 1 against beat 3). Decides the accent's default (FR-C5).
+   */
+  phaseConfidence: number
   candidates: MeterCandidate[]
 }
 
 export const FEATURE_WEIGHTS = { low: 1, snare: 1, onset: 0.5, chroma: 0.5 }
 /** The low band counts fully from this spread (natural log, about 9 dB) and not at all at 0. */
 const LOW_SPREAD_FULL = 2
+/**
+ * The other features count fully from these spreads across beats (10th to 90th percentile) and
+ * proportionally less below: a feature that barely changes from beat to beat (a steady tone, a
+ * track without harmony changes) carries no information, and scaling it up would turn numerical
+ * noise into a confident meter.
+ */
+const FLUX_SPREAD_FULL = 0.3 // mean log-power rise
+const CHROMA_SPREAD_FULL = 0.05 // cosine distance
+
+const spread = (values: Float64Array) => {
+  const present = values.filter((v) => !Number.isNaN(v))
+  return percentile(present, 0.9) - percentile(present, 0.1)
+}
+const presence = (values: Float64Array, full: number) => Math.min(1, spread(values) / full)
 /** Score gap (in z-units) at which the confidence reaches 1 − 1/e. */
 const CONFIDENCE_SCALE = 0.5
 
@@ -175,6 +204,9 @@ export function detectMeter(features: BeatFeatures, weights = FEATURE_WEIGHTS): 
   const onset = zScores(features.onset)
   const chromaChange = zScores(features.chromaChange)
   const lowWeight = weights.low * Math.min(1, features.lowSpread / LOW_SPREAD_FULL)
+  const snareWeight = weights.snare * presence(features.snare, FLUX_SPREAD_FULL)
+  const onsetWeight = weights.onset * presence(features.onset, FLUX_SPREAD_FULL)
+  const chromaWeight = weights.chroma * presence(features.chromaChange, CHROMA_SPREAD_FULL)
   const candidates: MeterCandidate[] = []
   for (const beatsPerBar of [4, 3] as const) {
     for (let phase = 0; phase < beatsPerBar; phase++) {
@@ -190,15 +222,21 @@ export function detectMeter(features: BeatFeatures, weights = FEATURE_WEIGHTS): 
         (beatsPerBar === 4 ? contrast(snare, positions, (p) => p % 2 === 0 && p !== 0) : 0)
       const score =
         lowWeight * contrast(low, positions, downbeat) +
-        weights.snare * snareContrast +
-        weights.onset * contrast(onset, positions, downbeat) +
-        weights.chroma * contrast(chromaChange, positions, downbeat)
+        snareWeight * snareContrast +
+        onsetWeight * contrast(onset, positions, downbeat) +
+        chromaWeight * contrast(chromaChange, positions, downbeat)
       candidates.push({ beatsPerBar, phase, score })
     }
   }
   candidates.sort((a, b) => b.score - a.score)
-  const [best, runnerUp] = candidates as [MeterCandidate, MeterCandidate]
-  const confidence =
-    n < 8 ? 0 : 1 - Math.exp(-Math.max(0, best.score - runnerUp.score) / CONFIDENCE_SCALE)
-  return { ...best, confidence, candidates }
+  const best = candidates[0]!
+  const clarity = (gap: number) => (n < 8 ? 0 : 1 - Math.exp(-Math.max(0, gap) / CONFIDENCE_SCALE))
+  const otherMeter = candidates.find((c) => c.beatsPerBar !== best.beatsPerBar)!
+  const otherPhase = candidates.find((c) => c.beatsPerBar === best.beatsPerBar && c !== best)!
+  return {
+    ...best,
+    meterConfidence: clarity(best.score - otherMeter.score),
+    phaseConfidence: clarity(best.score - otherPhase.score),
+    candidates,
+  }
 }

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { METER_CONFIDENCE_MIN } from '../core/analysis/post/build'
+  import { defaultAccent, METER_CONFIDENCE_MIN } from '../core/analysis/post/build'
   import type { BeatMap, ClickSound, TempoMode } from '../core/beatmap/types'
   import { clickEvents, playedBeats } from '../core/click/events'
   import type { DecodedSong } from '../core/decode/sink'
@@ -102,7 +102,7 @@
       beatMap = map
       song = imported.song
       mode = map.suggestedMode
-      accent = map.meterConfidence >= METER_CONFIDENCE_MIN // FR-C5
+      accent = defaultAccent(map) // FR-C5: on only when meter and downbeat are both clear
       const next = new Player(imported.song)
       next.onEnded = () => (playing = false)
       player = next
@@ -236,7 +236,11 @@
         <dt>Meter</dt>
         <dd>
           {meterLabel}
-          <span class="hint">(confidence {Math.round(beatMap.meterConfidence * 100)}%)</span>
+          <span class="hint">
+            {beatMap.sections[0]?.meter && beatMap.phaseConfidence < METER_CONFIDENCE_MIN
+              ? '(downbeat uncertain: accent off; shift it if beat 1 is elsewhere)'
+              : `(confidence ${Math.round(Math.min(beatMap.meterConfidence, beatMap.phaseConfidence) * 100)}%)`}
+          </span>
         </dd>
         <dt>Beats</dt>
         <dd>{beatMap.beats.length}</dd>

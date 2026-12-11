@@ -53,8 +53,13 @@ export interface BeatMap {
   offsetMs: number
   /** 0..1, beat tracking. */
   confidence: number
-  /** 0..1, downbeat/meter heuristic (FR-A3). */
+  /** 0..1: how clearly the meter (beats per bar) was found (FR-A3). Below 0.5: beats only (FR-A7). */
   meterConfidence: number
+  /**
+   * 0..1: how clearly the downbeat was placed within that meter (beat 1 against, say, beat 3).
+   * Below 0.5 the bars stay but the accent starts off (FR-C5).
+   */
+  phaseConfidence: number
   /**
    * Ranges the tracker counted at another pulse level, re-expressed at the dominant one (FR-A9).
    * Each can be restored in one tap (FR-E3).
@@ -79,7 +84,7 @@ export interface ClickSettings {
   /** Levels in dB. */
   levels: { downbeat: number; beat: number; subdivision: number }
   subdivision: 1 | 2 | 3 | 4
-  /** FR-C5. Default comes from `BeatMap.meterConfidence`. */
+  /** FR-C5. Default: `defaultAccent(beatMap)` (meter and downbeat both clear). */
   accentDownbeat: boolean
 }
 

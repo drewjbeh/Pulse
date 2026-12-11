@@ -27,14 +27,16 @@ describe('detectMeter', () => {
     const result = meterOf({ bpm: 120, pickupBeats, downbeatKickGain: 1.8 })
     expect(result.beatsPerBar).toBe(4)
     expect(result.phase).toBe(pickupBeats)
-    expect(result.confidence).toBeGreaterThan(0.5)
+    expect(result.meterConfidence).toBeGreaterThan(0.5)
+    expect(result.phaseConfidence).toBeGreaterThan(0.5)
   })
 
   it.each([0, 1, 2])('finds 3/4 after a %i-beat pickup', (pickupBeats) => {
     const result = meterOf({ bpm: 140, beatsPerBar: 3, pickupBeats })
     expect(result.beatsPerBar).toBe(3)
     expect(result.phase).toBe(pickupBeats)
-    expect(result.confidence).toBeGreaterThan(0.5)
+    expect(result.meterConfidence).toBeGreaterThan(0.5)
+    expect(result.phaseConfidence).toBeGreaterThan(0.5)
   })
 
   it('leans on the snare when the kick is on every beat', () => {
@@ -54,17 +56,17 @@ describe('detectMeter', () => {
     })
   })
 
-  it('knows 4/4 but not beat 1 from beat 3 without a bar-level cue, and says so', () => {
+  it('is sure of 4/4 but not of beat 1 against beat 3 without a bar-level cue', () => {
     const result = meterOf({ bpm: 120, pickupBeats: 1 })
     expect(result.beatsPerBar).toBe(4)
     expect([1, 3]).toContain(result.phase)
-    expect(result.confidence).toBeLessThan(0.5)
+    expect(result.meterConfidence).toBeGreaterThan(0.5)
+    expect(result.phaseConfidence).toBeLessThan(0.5)
   })
 
   it('has no confidence with too few beats', () => {
     const track = renderDrumTrack({ bpm: 120, durationSec: 3 })
-    expect(detectMeter(beatFeatures(track.samples, track.sampleRate, track.beats)).confidence).toBe(
-      0,
-    )
+    const result = detectMeter(beatFeatures(track.samples, track.sampleRate, track.beats))
+    expect([result.meterConfidence, result.phaseConfidence]).toEqual([0, 0])
   })
 })

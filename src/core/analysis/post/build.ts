@@ -12,8 +12,16 @@ import { normalizePulse } from './pulse'
  * 4. tempo candidates (FR-A4) and the confidence.
  */
 
-/** FR-A7: below this meter confidence the song is shown as beats only (tuned in M2). */
+/**
+ * FR-A7: below this meter confidence the song is shown as beats only; FR-C5: below it (meter or
+ * phase) the accent starts off. Tuned in M2/M3.
+ */
 export const METER_CONFIDENCE_MIN = 0.5
+
+/** FR-C5: the accent starts on only when both the meter and the downbeat are clear. */
+export function defaultAccent(map: Pick<BeatMap, 'meterConfidence' | 'phaseConfidence'>): boolean {
+  return map.meterConfidence >= METER_CONFIDENCE_MIN && map.phaseConfidence >= METER_CONFIDENCE_MIN
+}
 
 /** FR-A4: the one-tap tempo fixes, as factors of the detected tempo. */
 const CANDIDATE_FACTORS = [2, 0.5, 1.5, 2 / 3] as const
@@ -82,6 +90,7 @@ export function buildBeatMap(
     offsetMs: 0,
     confidence: 0,
     meterConfidence: 0,
+    phaseConfidence: 0,
   }
   if (raw.beats.length < 4)
     return { beatMap: empty, meter: null, timings: { pulseMs: 0, meterMs: 0, gridMs: 0 } }
@@ -92,7 +101,7 @@ export function buildBeatMap(
 
   started = performance.now()
   const meter = detectMeter(beatFeatures(audio, ANALYSIS_SAMPLE_RATE, pulse.beats))
-  const beatsPerBar = meter.confidence >= METER_CONFIDENCE_MIN ? meter.beatsPerBar : null
+  const beatsPerBar = meter.meterConfidence >= METER_CONFIDENCE_MIN ? meter.beatsPerBar : null
   const meterMs = performance.now() - started
 
   started = performance.now()
@@ -128,7 +137,8 @@ export function buildBeatMap(
       sections,
       beats,
       confidence: raw.confidence ?? regularityConfidence(pulse.beats, pulse.interval),
-      meterConfidence: meter.confidence,
+      meterConfidence: meter.meterConfidence,
+      phaseConfidence: meter.phaseConfidence,
       alternatives: pulse.alternatives,
     },
     meter,
