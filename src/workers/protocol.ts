@@ -20,9 +20,16 @@ export interface WorkerDiagnostics {
 
 // ── Analysis worker ──────────────────────────────────────────────────────────────────────────
 
+/**
+ * The beat engine (SPEC §6.4, D5): 'auto' is Beat This! where the worker has WebGPU, else
+ * Essentia's degara; the others force one (bench page, tests).
+ */
+export type AnalysisMethod = 'auto' | 'beatthis' | EssentiaMethod
+
 export interface LoadRequest {
   type: 'load'
   id: number
+  method?: AnalysisMethod
 }
 
 export interface AnalyzeRequest {
@@ -30,7 +37,7 @@ export interface AnalyzeRequest {
   id: number
   /** Mono, 44.1 kHz. Transferred, not copied: the sender loses access to the buffer. */
   audio: Float32Array
-  method: EssentiaMethod
+  method: AnalysisMethod
   minBpm?: number
   maxBpm?: number
   /** The song's own rate and length, recorded in the BeatMap. */
@@ -41,10 +48,13 @@ export interface AnalyzeRequest {
 export type AnalysisRequest = LoadRequest | AnalyzeRequest
 
 export interface EngineInfo {
+  /** The engine that will analyze (or did): 'beatthis-small0', 'essentia-degara', … */
+  engine: string
+  /** Essentia's version; empty for Beat This!. */
   essentiaVersion: string
-  /** Time to load the Essentia module and compile its WASM, once per worker. */
+  /** Time to load the engine (module, WASM and model), once per worker. */
   loadMs: number
-  /** Current WASM heap size. WASM memory never shrinks, so this is also the peak. */
+  /** Essentia's WASM heap (it never shrinks, so also the peak); 0 for Beat This!. */
   heapBytes: number
 }
 

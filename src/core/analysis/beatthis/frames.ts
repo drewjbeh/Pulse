@@ -93,12 +93,29 @@ export function pickPeaks(logits: Float32Array): number[] {
   return out
 }
 
-/** Beats and downbeats in seconds; each downbeat moves to its nearest beat (duplicates dropped). */
+/**
+ * Refines a peak at frame `f` to sub-frame precision: the vertex of the parabola through the
+ * logits at f − 1, f, f + 1. Peaks are picked on a 20 ms frame grid; without this the click would
+ * sit up to 10 ms off the beat (NFR-5 allows 5) and the tempo would wobble in 20 ms steps.
+ * Merged peaks (non-integer positions) are kept as they are.
+ */
+export function refinePeak(logits: Float32Array, f: number): number {
+  if (!Number.isInteger(f) || f <= 0 || f >= logits.length - 1) return f
+  const [a, b, c] = [logits[f - 1]!, logits[f]!, logits[f + 1]!]
+  const curvature = a - 2 * b + c
+  if (!(curvature < 0)) return f
+  return f + Math.max(-0.5, Math.min(0.5, (0.5 * (a - c)) / curvature))
+}
+
+/**
+ * Beats and downbeats in seconds, refined to sub-frame precision; each downbeat moves to its
+ * nearest beat (duplicates dropped).
+ */
 export function framesToBeats(
   logits: FrameLogits,
   fps: number,
 ): { beats: number[]; downbeats: number[] } {
-  const beats = pickPeaks(logits.beat).map((f) => f / fps)
+  const beats = pickPeaks(logits.beat).map((f) => refinePeak(logits.beat, f) / fps)
   const snapped = pickPeaks(logits.downbeat).map((f) => {
     const t = f / fps
     if (!beats.length) return t

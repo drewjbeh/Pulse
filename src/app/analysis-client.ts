@@ -1,7 +1,7 @@
 import { ANALYSIS_SAMPLE_RATE, type RawBeats } from '../core/analysis/engine'
 import type { BeatMap } from '../core/beatmap/types'
-import type { EssentiaMethod } from '../core/analysis/essentia-engine'
 import type {
+  AnalysisMethod,
   AnalysisRequest,
   AnalysisResponse,
   AnalyzeRequest,
@@ -18,7 +18,8 @@ export interface AnalysisResult {
 }
 
 export interface AnalyzeOptions {
-  method?: EssentiaMethod
+  /** Default 'auto': Beat This! with WebGPU, else Essentia degara (SPEC §6.4, D5). */
+  method?: AnalysisMethod
   minBpm?: number
   maxBpm?: number
   /** Recorded in the BeatMap; default 44.1 kHz and the analysis copy's length. */
@@ -79,8 +80,8 @@ export class AnalysisClient {
   }
 
   /** Loads Essentia ahead of the first analysis (e.g. while the user picks a file). */
-  async load(): Promise<EngineInfo> {
-    const response = await this.send({ type: 'load', id: this.nextId++ })
+  async load(method: AnalysisMethod = 'auto'): Promise<EngineInfo> {
+    const response = await this.send({ type: 'load', id: this.nextId++, method })
     if (response.type === 'error') throw new Error(response.message)
     if (response.type !== 'loaded') throw new Error(`Unexpected response: ${response.type}`)
     return response.info
@@ -95,7 +96,7 @@ export class AnalysisClient {
       type: 'analyze',
       id: this.nextId++,
       audio,
-      method: options.method ?? 'multifeature',
+      method: options.method ?? 'auto',
       sourceSampleRate: options.sourceSampleRate ?? ANALYSIS_SAMPLE_RATE,
       durationSec: options.durationSec ?? audio.length / ANALYSIS_SAMPLE_RATE,
       ...(options.minBpm !== undefined && { minBpm: options.minBpm }),

@@ -76,6 +76,9 @@
     exportMessage = null
     title = file.name.replace(/\.[^.]+$/, '')
     stage = { kind: 'decoding', name: file.name, progress: null }
+    // Load the beat engine (on the Pixel, 2–4 s for Beat This!) while the song decodes.
+    const analysis = new AnalysisClient()
+    const engineReady = analysis.load().catch(() => undefined)
     try {
       const imported = await importAudio(file, {
         onProgress: (decoded, total) => {
@@ -86,7 +89,7 @@
       const channels = imported.song.sourceChannels === 1 ? 'mono' : 'stereo'
       format = `${imported.format}, ${(imported.song.sourceRate / 1000).toFixed(1)} kHz, ${channels}`
       stage = { kind: 'analyzing', name: file.name }
-      const analysis = new AnalysisClient()
+      await engineReady
       let map: BeatMap
       try {
         // The analysis copy moves to the worker; playback keeps its own copy.
@@ -111,6 +114,8 @@
         : { kind: 'error', message: 'No beat was found in this song.' }
     } catch (error) {
       stage = { kind: 'error', message: error instanceof Error ? error.message : String(error) }
+    } finally {
+      analysis.dispose() // also when decoding failed: the engine's memory goes with the worker
     }
   }
 
@@ -229,7 +234,7 @@
       <dl class="readout">
         <dt>Tempo</dt>
         <dd>
-          {beatMap.globalBpm.toFixed(1)} BPM{beatMap.sections.length > 1
+          {beatMap.globalBpm.toFixed(1)} BPM{mode === 'fixed' && beatMap.sections.length > 1
             ? ` (${beatMap.sections.length} tempo sections)`
             : ''}
         </dd>
@@ -243,7 +248,12 @@
           </span>
         </dd>
         <dt>Beats</dt>
-        <dd>{beatMap.beats.length}</dd>
+        <dd>
+          {beatMap.beats.length}
+          <span class="hint">
+            ({beatMap.engine === 'beatthis-small0' ? 'Beat This!' : 'Essentia'})
+          </span>
+        </dd>
       </dl>
 
       <div class="controls">

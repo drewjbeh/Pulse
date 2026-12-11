@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { beatJitter, fitSections, gridIndices, suggestMode } from './grid'
+import { beatJitter, fitSections, gridIndices, stableBeats, suggestMode } from './grid'
 
 /** Deterministic jitter in [-amount, amount]. */
 function jitter(amount: number, seed = 7) {
@@ -181,5 +181,32 @@ describe('suggestMode', () => {
       t += 60 / (90 * (1 + 0.04 * Math.sin((2 * Math.PI * k) / 8)))
     }
     expect(suggestMode(rubato, fitSections(rubato)).mode).toBe('follow')
+  })
+})
+
+describe('stableBeats', () => {
+  it('keeps steady stretches and drops an erratic intro', () => {
+    const intro = [0, 0.28, 1.25, 1.54, 1.82, 1.96, 2.15, 2.4, 2.97, 3.27]
+    const steady = beats(3.7, [[140, 100]], 0.004)
+    const all = [...intro, ...steady]
+    const kept = stableBeats(all)
+    expect(kept.filter((i) => i < intro.length)).toEqual([])
+    expect(kept.filter((i) => i >= intro.length + 5).length).toBe(steady.length - 5)
+  })
+
+  it('keeps a whole steady song, and a tempo step', () => {
+    expect(stableBeats(beats(0, [[120, 64]], 0.005))).toHaveLength(64)
+    expect(
+      stableBeats(
+        beats(
+          0,
+          [
+            [100, 64],
+            [130, 64],
+          ],
+          0.004,
+        ),
+      ).length,
+    ).toBeGreaterThan(120)
   })
 })

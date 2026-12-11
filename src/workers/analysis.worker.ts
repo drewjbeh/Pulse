@@ -1,43 +1,72 @@
-import { EssentiaEngine, type EssentiaLike } from '../core/analysis/essentia-engine'
+import type { BeatEngine } from '../core/analysis/engine'
+import {
+  EssentiaEngine,
+  type EssentiaLike,
+  type EssentiaMethod,
+} from '../core/analysis/essentia-engine'
 import { buildBeatMap } from '../core/analysis/post/build'
-import type { AnalysisRequest, AnalysisResponse, EngineInfo } from './protocol'
+import { BEAT_THIS_ID, createBeatThis, webGpuAvailable } from './beatthis-runtime'
+import type { AnalysisMethod, AnalysisRequest, AnalysisResponse, EngineInfo } from './protocol'
 
 /**
- * Analysis worker: runs Essentia off the main thread, then Pulse's post-processing (pulse level,
- * downbeats and meter, tempo sections; core/analysis/post), which needs the same audio.
+ * Analysis worker: runs the beat engine off the main thread, then Pulse's post-processing (pulse
+ * level, downbeats and meter, tempo sections; core/analysis/post), which needs the same audio.
+ *
+ * Engine (SPEC §6.4, D5 after M2b): Beat This! `small0` on WebGPU where this worker has an
+ * adapter; Essentia's degara otherwise (fast on one thread, but less accurate).
  *
  * Must stay a URL-loaded module worker (never `?worker&inline` or blob:): Essentia's embind glue
- * generates code with `new Function`, which the page CSP forbids in blob: workers (SPEC §6.4).
- * Its ES build also compiles the ~2 MB WASM synchronously on import (load and compile take
- * 168–187 ms on the Pixel 6 Pro), which would freeze the UI on the main thread.
+ * generates code with `new Function`, which the page CSP forbids in blob: workers. Its ES build
+ * also compiles the ~2 MB WASM synchronously on import (168–187 ms on the Pixel 6 Pro).
  */
 const scope = self as DedicatedWorkerGlobalScope
 
-interface EssentiaRuntime {
-  essentia: EssentiaLike
+interface Runtime {
+  engine: BeatEngine
   info(): EngineInfo
 }
 
-let runtime: Promise<EssentiaRuntime> | undefined
+let runtime: Promise<Runtime> | undefined
+let runtimeMethod: AnalysisMethod | undefined
 
-/** Loads Essentia once per worker; the timing covers module evaluation and WASM compilation. */
-function loadEssentia(): Promise<EssentiaRuntime> {
-  runtime ??= (async () => {
-    const start = performance.now()
-    const [{ EssentiaWASM }, { default: Essentia }] = await Promise.all([
-      import('essentia.js/dist/essentia-wasm.es.js'),
-      import('essentia.js/dist/essentia.js-core.es.js'),
-    ])
-    const essentia = new Essentia(EssentiaWASM)
-    const loadMs = performance.now() - start
-    return {
-      essentia,
-      info: () => ({
-        essentiaVersion: essentia.version,
-        loadMs,
-        heapBytes: EssentiaWASM.HEAPU8.byteLength,
-      }),
-    }
+async function loadEssentia(method: EssentiaMethod): Promise<Runtime> {
+  const start = performance.now()
+  const [{ EssentiaWASM }, { default: Essentia }] = await Promise.all([
+    import('essentia.js/dist/essentia-wasm.es.js'),
+    import('essentia.js/dist/essentia.js-core.es.js'),
+  ])
+  const essentia: EssentiaLike = new Essentia(EssentiaWASM)
+  const loadMs = performance.now() - start
+  const engine = new EssentiaEngine(essentia, method)
+  return {
+    engine,
+    info: () => ({
+      engine: engine.id,
+      essentiaVersion: essentia.version,
+      loadMs,
+      heapBytes: EssentiaWASM.HEAPU8.byteLength,
+    }),
+  }
+}
+
+async function loadBeatThis(): Promise<Runtime> {
+  const start = performance.now()
+  const engine = await createBeatThis()
+  const loadMs = performance.now() - start
+  return {
+    engine,
+    info: () => ({ engine: BEAT_THIS_ID, essentiaVersion: '', loadMs, heapBytes: 0 }),
+  }
+}
+
+/** Loads the engine for `method` once per worker ('auto': Beat This! if WebGPU works). */
+function load(method: AnalysisMethod): Promise<Runtime> {
+  if (runtime && method === runtimeMethod) return runtime
+  runtimeMethod = method
+  runtime = (async () => {
+    if (method === 'multifeature' || method === 'degara') return loadEssentia(method)
+    if (method === 'beatthis' || (await webGpuAvailable())) return loadBeatThis()
+    return loadEssentia('degara')
   })()
   return runtime
 }
@@ -49,12 +78,11 @@ function reply(message: AnalysisResponse): void {
 scope.onmessage = async (event: MessageEvent<AnalysisRequest>) => {
   const request = event.data
   try {
-    const { essentia, info } = await loadEssentia()
+    const { engine, info } = await load(request.method ?? 'auto')
     if (request.type === 'load') {
       reply({ type: 'loaded', id: request.id, info: info() })
       return
     }
-    const engine = new EssentiaEngine(essentia, request.method)
     const start = performance.now()
     const raw = await engine.analyze(request.audio, {
       // Cancellation terminates this worker (the call blocks), so this signal never fires.

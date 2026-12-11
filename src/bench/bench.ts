@@ -3,6 +3,7 @@ import { decodeForAnalysis } from '../app/decode'
 import type { EssentiaMethod } from '../core/analysis/essentia-engine'
 import { beatFMeasure, medianTempo, tempoAccuracy } from '../core/analysis/evaluate'
 import { renderDrumTrack } from '../core/audio/synth'
+import { importAudio } from '../app/import'
 import { isNativeApp } from '../platform/runtime'
 
 /**
@@ -128,8 +129,47 @@ export function environment() {
   }
 }
 
+/**
+ * A song from a URL the way the app opens it (M2b end-to-end check): `importAudio`, with the
+ * engine loading in parallel as in App.svelte, then analysis ('auto': Beat This! with WebGPU).
+ */
+export async function runSong(url: string) {
+  const started = performance.now()
+  const client = new AnalysisClient()
+  const loading = client.load()
+  try {
+    const blob = await (await fetch(url)).blob()
+    const imported = await importAudio(blob)
+    const decodedAt = performance.now()
+    const info = await loading
+    const loadedAt = performance.now()
+    const result = await client.analyze(imported.song.analysis, {
+      sourceSampleRate: imported.song.sourceRate,
+      durationSec: imported.durationSec,
+    })
+    const map = result.beatMap
+    return {
+      url,
+      engine: result.engine,
+      durationSec: round(imported.durationSec),
+      decodeMs: Math.round(decodedAt - started),
+      waitForEngineMs: Math.round(loadedAt - decodedAt),
+      engineLoadMs: Math.round(info.loadMs),
+      analyzeMs: Math.round(result.analyzeMs),
+      postMs: Math.round(Object.values(result.postMs).reduce((a, b) => a + b, 0)),
+      totalMs: Math.round(performance.now() - started),
+      bpm: map.globalBpm,
+      meter: map.sections[0]?.meter?.num ?? null,
+      beats: map.beats.length,
+      suggestedMode: map.suggestedMode,
+    }
+  } finally {
+    client.dispose()
+  }
+}
+
 /** Automation hook: Playwright and the DevTools protocol (Pixel) call these. */
-export const benchApi = { runSynthetic, environment }
+export const benchApi = { runSynthetic, runSong, environment }
 
 declare global {
   interface Window {

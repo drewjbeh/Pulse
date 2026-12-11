@@ -173,10 +173,42 @@ export function fitSections(
   return sections
 }
 
+/** A beat is stable when the intervals around it vary less than this (coefficient of variation). */
+export const STABLE_MAX_VARIATION = 0.15
+const STABLE_WINDOW = 4
+
+/**
+ * Indices of the beats in steady stretches: the intervals within ±4 of the beat vary by less than
+ * 15%. Intros before the drums, noise and fills give erratic beats (Beat This! on *Nomad*'s intro:
+ * 0.1–0.3 s apart at 140 BPM); fitted as tempo sections they would split the grid into
+ * nonsense tempos and push every song to Follow. The Fixed grid is fitted on these beats only,
+ * and the first section extends back over an unstable intro (the user's *Laid to Rest* idea).
+ */
+export function stableBeats(beats: readonly number[]): number[] {
+  const intervals = beats.slice(1).map((t, i) => t - beats[i]!)
+  const out: number[] = []
+  for (let i = 0; i < beats.length; i++) {
+    const near = intervals.slice(
+      Math.max(0, i - STABLE_WINDOW),
+      Math.min(intervals.length, i + STABLE_WINDOW),
+    )
+    if (near.length < 2) continue
+    const mean = near.reduce((a, b) => a + b, 0) / near.length
+    const sd = Math.sqrt(near.reduce((sum, x) => sum + (x - mean) ** 2, 0) / near.length)
+    if (sd / mean < STABLE_MAX_VARIATION) out.push(i)
+  }
+  return out
+}
+
 /** FR-A2 auto-suggest: the tempo over a bar-length window may vary this much (std, relative). */
 export const FIXED_MAX_TEMPO_DEVIATION = 0.015
-/** …and the beats may stray from the fitted grid at most this much (95th percentile, of a beat). */
-export const FIXED_MAX_GRID_ERROR = 0.08
+/**
+ * …and the beats may stray from the fitted grid at most this much (95th percentile, of a beat).
+ * 0.12 (about 50 ms at 140 BPM): Beat This! follows the actual hits more loosely than Essentia's
+ * frame-quantized ticks (*Nomad*, a click-tight song: 0.079 against Essentia's 0.045), while
+ * drifting songs measure 0.3 and more. Tuned further on the personal set (M3).
+ */
+export const FIXED_MAX_GRID_ERROR = 0.12
 const WINDOW_BEATS = 4
 
 export interface ModeSuggestion {

@@ -118,7 +118,7 @@ Carried into M2/M3:
 - **Pass:** continue to M3.
 - **Speed or memory fails:** optimization loop (windowed analysis, degara for long songs, a SIMD build of Essentia), then re-run. S1 already shows the memory check failing for multifeature: 1.08 GB for 15 minutes. Windowed analysis comes first; measure how much accuracy it loses at the window seams.
 - **Accuracy fails:** **M2b ONNX spike** (export *Beat This!*, add an `OnnxEngine`, re-benchmark). This adds roughly an M-size milestone.
-  - **2026-12-11: taken** (the user chose it; `docs/bench/2026-12-11-m2b-beat-this.md`). Beat This! passes beat F on GTZAN (0.885 `small0`, 0.891 `final0`; Essentia 0.80–0.81), downbeat F 0.77–0.79; Acc2 93.5–94.1% (needs 95%). The Pixel WebView has WebGPU: about 1.35 s per 30 s chunk with `small0`. Open: adopting it as the engine and integrating it.
+  - **2026-12-11: taken and adopted** (the user chose it, then `small0` as the engine; `docs/bench/2026-12-11-m2b-beat-this.md`). GTZAN beat F 0.885, downbeat F 0.77; integrated with ONNX Runtime's native WebGPU backend (the older `jsep` backend computes wrong logits for this model). Pixel: 12–13 s analysis for 4 minutes, 17–18 s from opening. **Open: memory (850–930 MB against 600)**, loading the engine earlier, Acc2 one point short.
 
 ---
 

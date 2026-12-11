@@ -1,7 +1,7 @@
 import type { Beat, BeatMap, BpmCandidate, Section } from '../../beatmap/types'
 import { ANALYSIS_SAMPLE_RATE, type RawBeats } from '../engine'
 import { beatFeatures, detectMeter, type MeterResult } from './downbeat'
-import { beatJitter, fitSections, suggestMode } from './grid'
+import { beatJitter, fitSections, stableBeats, suggestMode } from './grid'
 import { normalizePulse } from './pulse'
 
 /**
@@ -69,13 +69,31 @@ export function regularityConfidence(beats: readonly number[], interval: number)
   return Math.exp(-beatJitter(beats) / interval / 0.03)
 }
 
+/**
+ * The song's tempo: the median of the tempo over 8-beat spans. Spans average out the engines'
+ * frame grids (11.6 ms for Essentia, 20 ms for Beat This!); the median keeps it the tempo most of
+ * the song plays. Not a Fixed section's fitted slope: on irregular music (prog, Beat This!
+ * following odd groupings) a straight line through a stretch can imply a tempo nobody plays.
+ */
+export function globalTempo(beats: readonly number[], span = 8): number {
+  const width = Math.min(span, beats.length - 1)
+  if (width < 1) return 0
+  const tempos: number[] = []
+  for (let i = 0; i + width < beats.length; i++)
+    tempos.push((60 * width) / (beats[i + width]! - beats[i]!))
+  tempos.sort((a, b) => a - b)
+  return tempos[Math.floor(tempos.length / 2)]!
+}
+
 /** A beat within this of an engine's downbeat is that downbeat (the ±70 ms of the metrics). */
 const DOWNBEAT_MATCH_SEC = 0.07
 
 /**
- * Meter from an engine's own downbeats: bar positions count from the latest downbeat (so a
- * changed or odd bar is followed as the engine heard it), the meter is the most common bar
- * length, and both confidences are the share of bars of that length.
+ * Meter from an engine's own downbeats (Beat This!): bar positions count from the latest
+ * downbeat, so a changed or odd bar is followed as the engine heard it, and the meter shown is
+ * the most common bar length. The engine's downbeats are trusted (GTZAN downbeat F 0.77, against
+ * 0.42 for Pulse's heuristic, M2b): with two or more, both confidences are 1, so the bars show
+ * and the accent starts on; `score` keeps the share of bars of the most common length.
  */
 export function meterFromDownbeats(
   beats: readonly number[],
@@ -99,10 +117,36 @@ export function meterFromDownbeats(
     beatsPerBar,
     phase: ((first % beatsPerBar) + beatsPerBar) % beatsPerBar,
     score: share,
-    meterConfidence: share,
-    phaseConfidence: indices.length ? share : 0,
+    meterConfidence: indices.length >= 2 ? 1 : 0,
+    phaseConfidence: indices.length >= 2 ? 1 : 0,
     candidates: [],
     barPositions,
+  }
+}
+
+/**
+ * Engine bars of two beats as 4/4: the two phases consistent with the engine's downbeats, scored
+ * by Pulse's heuristic. The meter is the engine's (confident); the phase confidence is the
+ * heuristic's clarity between the two.
+ */
+export function twoBeatBarsAsFourFour(
+  engine: MeterResult,
+  heuristic: MeterResult,
+  beatCount: number,
+): MeterResult {
+  const candidates = heuristic.candidates.filter(
+    (c) => c.beatsPerBar === 4 && c.phase % 2 === engine.phase % 2,
+  )
+  const [best, other] = [...candidates].sort((a, b) => b.score - a.score)
+  if (!best) return { ...engine, beatsPerBar: 4 }
+  const gap = other ? best.score - other.score : 0
+  return {
+    beatsPerBar: 4,
+    phase: best.phase,
+    score: best.score,
+    meterConfidence: engine.meterConfidence,
+    phaseConfidence: beatCount < 8 ? 0 : 1 - Math.exp(-Math.max(0, gap) / 0.5),
+    candidates,
   }
 }
 
@@ -138,14 +182,33 @@ export function buildBeatMap(
 
   started = performance.now()
   // An engine that tracks downbeats (Beat This!) is used as it is; otherwise Pulse's heuristic.
-  const fromEngine = raw.downbeats?.length ? meterFromDownbeats(pulse.beats, raw.downbeats) : null
-  const meter = fromEngine ?? detectMeter(beatFeatures(audio, ANALYSIS_SAMPLE_RATE, pulse.beats))
+  const engineMeter = raw.downbeats?.length ? meterFromDownbeats(pulse.beats, raw.downbeats) : null
+  let fromEngine: (MeterResult & { barPositions: number[] }) | null = null
+  let meter: MeterResult
+  if (engineMeter && engineMeter.beatsPerBar >= 3) {
+    meter = fromEngine = engineMeter
+  } else if (engineMeter && engineMeter.beatsPerBar === 2) {
+    // Two-beat bars read as 4/4 (FR-A3): the engine's downbeats are beats 1 and 3, and Pulse's
+    // heuristic picks which is 1, with its own phase confidence (Q15: bars stay, accent may not).
+    meter = twoBeatBarsAsFourFour(
+      engineMeter,
+      detectMeter(beatFeatures(audio, ANALYSIS_SAMPLE_RATE, pulse.beats)),
+      pulse.beats.length,
+    )
+  } else {
+    // No engine downbeats, or bars of one beat (a downbeat on nearly every beat, seen on *Laid to
+    // Rest*): Pulse's heuristic decides.
+    meter = detectMeter(beatFeatures(audio, ANALYSIS_SAMPLE_RATE, pulse.beats))
+  }
   const beatsPerBar = meter.meterConfidence >= METER_CONFIDENCE_MIN ? meter.beatsPerBar : null
   const meterMs = performance.now() - started
 
   started = performance.now()
-  const grid = fitSections(pulse.beats, beatsPerBar)
-  const suggestion = suggestMode(pulse.beats, grid)
+  // Fit the Fixed grid on the steady beats; erratic stretches (intros, noise) would split it.
+  const steady = stableBeats(pulse.beats)
+  const fitted = steady.length >= 8 ? steady.map((i) => pulse.beats[i]!) : pulse.beats
+  const grid = fitSections(fitted, beatsPerBar)
+  const suggestion = suggestMode(fitted, grid)
   const gridMs = performance.now() - started
 
   const beats: Beat[] = pulse.beats.map((t, i) => ({
@@ -159,15 +222,13 @@ export function buildBeatMap(
   }))
   const meterValue = beatsPerBar === null ? null : { num: beatsPerBar, den: 4 }
   const sections: Section[] = grid.map((s, k) => ({
-    // The first section starts with the song; later ones at their first beat.
-    start: k === 0 ? 0 : pulse.beats[s.from]!,
+    // The first section starts with the song; later ones at their first (steady) beat.
+    start: k === 0 ? 0 : fitted[s.from]!,
     meter: meterValue,
     bpm: round(s.bpm, 3),
     offset: s.offset,
   }))
-  // The global tempo: the section covering the most beats.
-  const longest = grid.reduce((a, b) => (b.to - b.from > a.to - a.from ? b : a))
-  const globalBpm = round(longest.bpm, 2)
+  const globalBpm = round(globalTempo(pulse.beats), 2)
   return {
     beatMap: {
       ...empty,

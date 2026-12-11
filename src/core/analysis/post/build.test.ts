@@ -4,7 +4,13 @@ import { renderDrumTrack } from '../../audio/synth'
 import type { RawBeats } from '../engine'
 import { EssentiaEngine, type EssentiaLike } from '../essentia-engine'
 import { beatFMeasure } from '../evaluate'
-import { buildBeatMap, defaultAccent, regularityConfidence, tempoCandidates } from './build'
+import {
+  buildBeatMap,
+  defaultAccent,
+  globalTempo,
+  regularityConfidence,
+  tempoCandidates,
+} from './build'
 
 const options = { engine: 'test', sourceSampleRate: 44_100, durationSec: 40 }
 
@@ -35,6 +41,23 @@ describe('tempoCandidates', () => {
     expect(tempoCandidates(200, []).map((c) => Math.round(c.bpm))).toEqual([200, 100, 133])
     expect(tempoCandidates(90, []).map((c) => c.bpm)).toContain(180)
     expect(tempoCandidates(0, [])).toEqual([])
+  })
+})
+
+describe('globalTempo', () => {
+  it('averages out a frame grid and follows the tempo most of the song plays', () => {
+    // 128 BPM beats rounded to an 11.6 ms grid.
+    const grid = 512 / 44_100
+    const quantized = Array.from(
+      { length: 200 },
+      (_, k) => Math.round((k * 60) / 128 / grid) * grid,
+    )
+    expect(globalTempo(quantized)).toBeCloseTo(128, 0)
+    // 150 beats at 100 BPM, then a 40-beat stretch at 300: still 100.
+    const mixed = Array.from({ length: 150 }, (_, k) => k * 0.6)
+    for (let k = 1; k <= 40; k++) mixed.push(mixed[149]! + k * 0.2)
+    expect(globalTempo(mixed)).toBeCloseTo(100, 6)
+    expect(globalTempo([1])).toBe(0)
   })
 })
 
@@ -117,6 +140,73 @@ describe('buildBeatMap', () => {
       options,
     )
     expect(beatMap.confidence).toBeGreaterThan(0.8)
+  })
+})
+
+describe('buildBeatMap with an engine’s downbeats', () => {
+  it('follows the engine’s bars, and falls back to the heuristic when they are one beat long', () => {
+    const track = renderDrumTrack({
+      bpm: 120,
+      durationSec: 30,
+      pickupBeats: 1,
+      downbeatKickGain: 1.8,
+    })
+    const withBars = buildBeatMap(
+      { ...raw(track.beats, 120), downbeats: track.downbeats },
+      track.samples,
+      options,
+    )
+    expect(withBars.beatMap.sections[0]!.meter).toEqual({ num: 4, den: 4 })
+    expect(withBars.beatMap.beats.filter((b) => b.barPos === 1).map((b) => b.t)).toEqual(
+      track.downbeats,
+    )
+    expect(defaultAccent(withBars.beatMap)).toBe(true)
+    // A "downbeat" on every beat: not bars at all.
+    const everyBeat = buildBeatMap(
+      { ...raw(track.beats, 120), downbeats: track.beats },
+      track.samples,
+      options,
+    )
+    expect(everyBeat.beatMap.sections[0]!.meter?.num).toBe(4)
+    expect(
+      beatFMeasure(
+        everyBeat.beatMap.beats.filter((b) => b.barPos === 1).map((b) => b.t),
+        track.downbeats,
+      ).fMeasure,
+    ).toBeGreaterThan(0.9)
+  })
+})
+
+describe('engine bars of two beats', () => {
+  it('read as 4/4, Pulse picking beat 1 from beats 1 and 3', () => {
+    const track = renderDrumTrack({
+      bpm: 120,
+      durationSec: 30,
+      pickupBeats: 1,
+      downbeatKickGain: 1.8,
+    })
+    const halfBars = track.beats.filter((_, k) => (k - 1) % 2 === 0) // the engine's "downbeats": 1 and 3
+    const { beatMap } = buildBeatMap(
+      { ...raw(track.beats, 120), downbeats: halfBars },
+      track.samples,
+      options,
+    )
+    expect(beatMap.sections[0]!.meter).toEqual({ num: 4, den: 4 })
+    expect(beatMap.beats.filter((b) => b.barPos === 1).map((b) => b.t)).toEqual(track.downbeats)
+    expect(defaultAccent(beatMap)).toBe(true)
+  })
+
+  it('keep the bars but start the accent off when beat 1 against 3 is unclear (Q15)', () => {
+    const track = renderDrumTrack({ bpm: 120, durationSec: 30, pickupBeats: 1 }) // no bar-level cue
+    const halfBars = track.beats.filter((_, k) => (k - 1) % 2 === 0)
+    const { beatMap } = buildBeatMap(
+      { ...raw(track.beats, 120), downbeats: halfBars },
+      track.samples,
+      options,
+    )
+    expect(beatMap.sections[0]!.meter).toEqual({ num: 4, den: 4 })
+    expect(beatMap.phaseConfidence).toBeLessThan(0.5)
+    expect(defaultAccent(beatMap)).toBe(false)
   })
 })
 

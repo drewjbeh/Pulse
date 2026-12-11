@@ -1,11 +1,12 @@
 # Pulse — Technical Specification
 
-**Status:** v0.13 · 2026-12-11 · ready for implementation; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
+**Status:** v0.14 · 2026-12-11 · ready for implementation; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
 **Scope:** Offline smart metronome for practicing musicians. It detects tempo, beats and downbeats in an audio file, builds a click track that follows them, lets you practice with it (loop, slow down, count-in), and exports the click alone or mixed with the original audio.
 
 > Items tagged **[D#]** are confirmed decisions; **[Q#]** are still open. See §12.
 
 ### Changelog
+- **v0.14:** **D5 changed: Beat This! `small0`** is the beat engine (M2/M2b; `docs/bench/2026-12-11-m2-gate-a.md`, `docs/bench/2026-12-11-m2b-beat-this.md`), run with ONNX Runtime's native WebGPU backend in the analysis worker; Essentia `degara` where there is no WebGPU. GTZAN beat F 0.885 (Essentia 0.80–0.81), downbeat F 0.77 (0.42–0.44); about 12–13 s for a 4-minute song on the Pixel. Its downbeats are used directly; two-beat bars read as 4/4 with Pulse's heuristic choosing beat 1 (FR-A3, Q15). **Open: memory** (850–930 MB on the Pixel against NFR-6's 600, §11).
 - **v0.13:** **Q15 decided:** separate meter and phase confidences. A clear 4/4 with an unclear downbeat (beat 1 against beat 3) keeps its bars with the accent off by default, instead of falling back to beats only (FR-A3, FR-A7, FR-C5, §7). On the seed songs: bars on 4 of 6 (was 2). Features are now floored relative to each frame's level and weighted by how much they vary, so a track without rhythm can't produce a confident meter.
 - **v0.12:** M1 post-processing (`core/analysis/post/`): pulse-level consistency, downbeats and meter, tempo sections, mode suggestion and tempo candidates, run in the analysis worker. Meters 3 and 4 are compared, and 2/4 reads as 4/4 (FR-A3). The BeatMap keeps the FR-A9 alternatives (§7).
 - **v0.11:** Changes from the M1 streaming-decode prototype (see `docs/spikes/2026-12-10-m1-streaming-decode.md`):
@@ -442,7 +443,8 @@ Personal-set results are also **reported per slice** (metal, rock/indie, punk, p
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| Essentia beat accuracy too low on your music | Wrong click | Benchmark gate → ONNX path (§9.2) |
+| Beat accuracy too low on your music | Wrong click | M2: Essentia failed gate A (beat F 0.80); Beat This! adopted (0.885 on GTZAN). Gate B on the personal set (M3) |
+| Beat This! memory on the Pixel (M2b: 850–930 MB in all for a 4-minute song) | NFR-6 failure, possible crashes on long songs | Find its share (ONNX Runtime heap, WebGPU buffers) and cut it; Essentia `degara` as the fallback for long songs |
 | Downbeat heuristic is weak | Accents on the wrong beat | One-tap downbeat shift and meter change; ONNX for downbeats if the gate fails |
 | Essentia takes whole-signal input, so long songs use a lot of memory | Crash or slowness on 15-minute songs | Measured in the benchmark. Windowed analysis if needed |
 | Time-stretch CPU load causes dropouts on the Pixel 6 Pro | Playback glitches at < 100% speed | Measured in S2: the live audio thread is about 10× slower than an offline render. Mitigations: Signalsmith with split computation, `'playback'` buffers, e2e alignment guard; judge any engine change by live underruns on the Pixel |
@@ -466,7 +468,7 @@ Personal-set results are also **reported per slice** (metal, rock/indie, punk, p
 | D2 | Tempo modes | Fixed + Follow, auto-suggest | **decided** |
 | D3 | Export formats | WAV, MP3, MIDI, CSV, Audacity labels, JSON | **decided** |
 | D4 | Platform | PWA + Capacitor APK, one TS codebase | **decided** |
-| D5 | Beat engine | Essentia.js end-to-end → benchmark gate → optimize or ONNX | **decided** |
+| D5 | Beat engine | Beat This! `small0` (ONNX, native WebGPU backend) in the analysis worker; Essentia `degara` without WebGPU; Pulse's post-processing on top (M2: Essentia failed gate A's accuracy, M2b) | **decided** 2026-12-11 (memory open) |
 | D6 | Time-stretch library | Rubber Band R2 via rubberband-wasm in our own worklet; Signalsmith Stretch as fallback (S2) | **decided** |
 | D7 | UI framework | Svelte 5 | **decided** |
 | D8 | Downbeat accent | Switchable; default from meter confidence; beats-only fallback | **decided** |

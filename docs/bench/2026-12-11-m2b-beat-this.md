@@ -35,9 +35,41 @@
 
 Ballroom is not a fair test for Beat This! (it is in the checkpoints' training data) and was not run.
 
-## Open (the integration, if adopted)
+## Adopted, and integrated (same day)
 
-- Run it in the analysis worker with WebGPU, and WASM as the fallback; bundle ONNX Runtime's files and the model (about 40 MB with the WebGPU runtime, precached).
-- Trust the model's downbeats: Pulse's beats-only fallback currently drops them when bar lengths vary (downbeat F 0.58 against the reference's 0.63 on 100 tracks).
-- Measure a real 4-minute song end to end on the Pixel (NFR-3) and the memory of a 15-minute one (NFR-6).
+The user adopted `small0` (D5). It now runs in the analysis worker (`src/workers/beatthis-runtime.ts`): Beat This! where the worker has a WebGPU adapter, Essentia `degara` otherwise. The model and ONNX Runtime's files are bundled and precached.
+
+**Correction: the timings in the table above came from a faulty backend.** ONNX Runtime 1.31's `all` build uses an older JS-based WebGPU backend (`jsep`). Its logits for this model are off by up to 3.2: on *Nomad*, only 377 of its 590 beats were within 20 ms of the CPU's. The `webgpu` build's native WebGPU backend (`asyncify` WASM) matches the CPU (largest logit difference 2e-5 on the Pixel, 0 on desktop), and the app uses it:
+
+| Per 30 s chunk, `small0` | native WebGPU (correct) | `jsep` (wrong) | WASM |
+|---|---|---|---|
+| Pixel 6 Pro | **1.23 s** | 1.35 s | 4.5 s |
+| Desktop Chrome | 0.78 s | 0.36 s | 1.8 s |
+
+Changes found on the way, with tests:
+- **Sub-frame beat times:** peaks are refined with a parabola through the neighbouring logits. On the 20 ms frame grid the click would otherwise sit up to 10 ms off the beat.
+- **The Fixed grid is fitted on steady beats only** (`stableBeats`): erratic intros (*Nomad*'s noise intro) had split songs into nonsense tempo sections and pushed every song to Follow.
+- **The global tempo** is the median tempo over 8-beat spans, instead of the longest section's slope.
+- **The model's downbeats are trusted**, except for one-beat bars (*Laid to Rest*), where Pulse's heuristic decides.
+- The Fixed grid-error threshold is now 0.12 beats.
+
+**End to end on the Pixel** (`scripts/beat-matrix-pixel.mjs`: the seed songs through `importAudio` and the analysis worker, engine loading during the decode):
+
+| Song | Length | Decode | Waiting for the engine | Analysis | Total | Renderer memory |
+|---|---|---|---|---|---|---|
+| *Still Take You Home* | 2:54 | 0.9 s | 3.3 s | 8.9 s | 13.1 s | +634 MB |
+| *Nomad* | 4:10 | 1.2 s | 3.2 s | 13.0 s | 17.5 s | +572 MB |
+| *Laid to Rest* | 3:51 | 1.9 s | 2.8 s | 11.8 s | 16.8 s | +677 MB |
+| *Master of Puppets* | 8:37 | 6.7 s | 0 | 24.6 s | 31.4 s | +596 MB |
+| *Bloodmeat* | 3:54 | 1.1 s | 4.0 s | 12.1 s | 17.2 s | +597 MB |
+| *Ruin* | 3:54 | 2.3 s | 3.4 s | 12.0 s | 17.8 s | +665 MB |
+
+- **NFR-3** (analysis of a 4-minute song ≤ 15 s): the analysis takes 12–13 s. From opening the file it is 17–18 s, because loading the engine (4–5.6 s) only partly overlaps the decode.
+- **NFR-6 fails:** the renderer peaks 570–680 MB above its 180–330 MB baseline, roughly 850–930 MB in all against 600. Essentia `degara` needed about 238 MB for 15 minutes (S1). Where the memory goes (ONNX Runtime's WASM heap, WebGPU buffers, the copies) is not yet measured.
+
+## Open
+
+- Memory (NFR-6): find and cut Beat This!'s share.
+- Loading the engine earlier (when the app opens), so it doesn't add 3–4 s.
 - Acc2: about a point short of 95%.
+- Re-run GTZAN through Pulse's own pipeline with the native backend (the 100-track parity check used WASM).
