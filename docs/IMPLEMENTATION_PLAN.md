@@ -130,8 +130,9 @@ Carried into M2/M3:
   - The tap-tempo hint also picks ×2/3 or ×3/2 of the model's level (for triplet feel: *Laid to Rest* with a tapped 140 gives 138.7 BPM). Choosing that level automatically from the drums was rejected on the benchmarks.
   - The bench caches the model's logits (`bench/results/cache/`) and has `--no-retrack` for the old pipeline and `bench/src/song.ts` for one song.
   - The ×2/3 and ×3/2 tempo chips re-track too, without running the model again: the page keeps the analysis (about 0.6 KB per second of audio) and post-processes it with the chip as the hint, 14–16 ms on desktop (`retrackAtTempo` in `core/analysis/post/hint.ts`). Edited beats, the nudge and the mode stay. Other engines' chips still set a Fixed grid.
+  - Pixel check (2026-12-13): the chip takes 45–81 ms on the phone. *Nomad*'s hi-hat intro came out at 112 BPM on the phone (a 5-beat run at 4/3 of the beat set the period); short steady runs more than 20% from the song's period no longer count. GTZAN Acc2 96.1%, beat F 0.890.
 
-Open: Pixel timing of the re-tracking, your own hands-on pass, then gate B.
+Open: your own hands-on pass, then gate B.
 
 - **Waveform:** peaks computed in a worker at several zoom levels; Canvas rendering; zoom and scroll (pinch and wheel); playhead; bar or beat ruler; beat markers with downbeats emphasized.
 - **Global fixes:** ×½, ×2 (whole song **or selected range**), tempo-candidate chips, direct BPM entry, offset nudge, downbeat shift ±1, meter picker (including *none*), Fixed/Follow toggle, tap tempo and re-analyze.

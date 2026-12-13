@@ -65,6 +65,17 @@ const STABLE_WINDOW = 4
 const STABLE_MAX_VARIATION = 0.15
 /** The local period is the median interval over this many steady beats. */
 const PERIOD_SPAN = 8
+/**
+ * A steady run further than this from the song's period (log ratio, ±20%) counts only if it is at
+ * least MIN_TEMPO_RUN intervals long: a tempo of its own, not a few beats at another level.
+ */
+const MAX_TEMPO_DEVIATION = Math.log(1.2)
+const MIN_TEMPO_RUN = 12
+
+const median = (values: readonly number[]) => {
+  const sorted = [...values].sort((a, b) => a - b)
+  return sorted[sorted.length >> 1] ?? NaN
+}
 
 /**
  * The local beat period (seconds) at any time: the median interval over the steady stretches
@@ -80,8 +91,25 @@ export function localPeriod(beats: readonly number[]): ((t: number) => number) |
     const sd = Math.sqrt(near.reduce((sum, x) => sum + (x - mean) ** 2, 0) / near.length)
     return near.length >= 2 && sd / mean < STABLE_MAX_VARIATION
   })
+  // A short steady run far from the song's period is the model holding another level for a few
+  // beats (4 triplet eighths in *Nomad*'s hi-hat intro, 4/3 of the beat), not a tempo change: it
+  // would set the period of everything up to the next steady run.
+  const songPeriod = median(intervals.filter((_, i) => steady[i]))
+  const kept = steady.slice()
+  for (let i = 0; i < steady.length;) {
+    if (!steady[i]) {
+      i++
+      continue
+    }
+    let end = i
+    while (steady[end + 1]) end++
+    const run = intervals.slice(i, end + 1)
+    const deviation = Math.abs(Math.log(median(run) / songPeriod))
+    if (deviation > MAX_TEMPO_DEVIATION && run.length < MIN_TEMPO_RUN) kept.fill(false, i, end + 1)
+    i = end + 1
+  }
   let points = intervals.flatMap((interval, i) =>
-    steady[i] ? [{ t: (beats[i]! + beats[i + 1]!) / 2, interval }] : [],
+    kept[i] ? [{ t: (beats[i]! + beats[i + 1]!) / 2, interval }] : [],
   )
   // No steady stretch at all: the median of everything.
   if (points.length === 0)

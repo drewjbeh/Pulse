@@ -74,6 +74,17 @@ describe('localPeriod', () => {
     expect(period(11)).toBeLessThan(0.51)
   })
 
+  it('ignores a few steady beats at another level (Nomad: 4 triplet eighths)', () => {
+    // A song at 140 whose model holds 4/3 of the beat for 6 beats at the start, then is lost.
+    const beat = 60 / 140
+    const other = Array.from({ length: 7 }, (_, i) => 0.5 + i * beat * (4 / 3))
+    const lost = [4.3, 4.45, 4.9, 5.3, 5.42, 6.0, 6.2, 6.33, 7.0, 7.2, 7.3]
+    const song = Array.from({ length: 60 }, (_, i) => 8 + i * beat)
+    const period = localPeriod([...other, ...lost, ...song])!
+    expect(period(1)).toBeCloseTo(beat, 2)
+    expect(period(6)).toBeCloseTo(beat, 2)
+  })
+
   it('is null without two beats', () => {
     expect(localPeriod([1])).toBeNull()
   })
