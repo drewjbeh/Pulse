@@ -22,7 +22,9 @@ export interface ClickSetup {
 
 export class Player {
   private readonly context: AudioContext
-  private readonly music: AudioBuffer
+  /** Built from the 16-bit copy on first play; dropped by `releaseAudio`. */
+  private music: AudioBuffer | null = null
+  private readonly song: DecodedSong
   private readonly musicGain: GainNode
   private readonly clickGain: GainNode
   private click: {
@@ -42,17 +44,8 @@ export class Player {
   onEnded: (() => void) | null = null
 
   constructor(song: DecodedSong) {
+    this.song = song
     this.context = new AudioContext({ latencyHint: 'playback', sampleRate: song.sourceRate })
-    // The Int16 playback copy becomes the float buffer v0 plays (M4 keeps 16-bit in the worklet).
-    this.music = this.context.createBuffer(
-      Math.max(1, song.playback.length),
-      song.frames,
-      song.sourceRate,
-    )
-    song.playback.forEach((channel, c) => {
-      const data = this.music.getChannelData(c)
-      for (let i = 0; i < channel.length; i++) data[i] = channel[i]! / 32767
-    })
     this.musicGain = this.context.createGain()
     this.clickGain = this.context.createGain()
     this.musicGain.connect(this.context.destination)
@@ -60,7 +53,33 @@ export class Player {
   }
 
   get duration() {
-    return this.music.duration
+    return this.song.frames / this.song.sourceRate
+  }
+
+  /**
+   * The float buffer v0 plays, from the Int16 playback copy (M4 keeps 16-bit in the worklet). It
+   * is twice the size of the 16-bit copy: 318 MB for 15 minutes of stereo at 44.1 kHz.
+   */
+  private musicBuffer(): AudioBuffer {
+    if (this.music) return this.music
+    const { playback, frames, sourceRate } = this.song
+    const music = this.context.createBuffer(Math.max(1, playback.length), frames, sourceRate)
+    playback.forEach((channel, c) => {
+      const data = music.getChannelData(c)
+      for (let i = 0; i < channel.length; i++) data[i] = channel[i]! / 32767
+    })
+    this.music = music
+    return music
+  }
+
+  /**
+   * Stops and drops the float buffer until the next play, so re-analysis (which decodes again and
+   * loads an engine) stays within NFR-6 on long songs: 1 394 MB in the renderer with it kept for
+   * a 15-minute song on the Pixel, against a 1.2 GB budget.
+   */
+  releaseAudio() {
+    this.stop()
+    this.music = null
   }
 
   get playing() {
@@ -72,7 +91,7 @@ export class Player {
     if (!this.playing) return this.startPosition
     // Before the start lead has passed, the song is still at its start position.
     const elapsed = Math.max(0, this.context.currentTime - this.startedAt)
-    return Math.min(this.music.duration, this.startPosition + elapsed)
+    return Math.min(this.duration, this.startPosition + elapsed)
   }
 
   setVolumes(musicDb: number, clickDb: number) {
@@ -134,7 +153,7 @@ export class Player {
     this.startedAt = at
     this.startPosition = from
     const source = this.context.createBufferSource()
-    source.buffer = this.music
+    source.buffer = this.musicBuffer()
     source.connect(this.musicGain)
     source.onended = () => {
       if (this.source !== source) return
@@ -151,7 +170,7 @@ export class Player {
 
   /** Moves the playhead; playing goes on from there. */
   async seek(position: number) {
-    const to = Math.min(this.music.duration, Math.max(0, position))
+    const to = Math.min(this.duration, Math.max(0, position))
     if (this.playing) await this.play(to)
     else this.startPosition = to
   }

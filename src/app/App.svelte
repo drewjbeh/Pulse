@@ -145,6 +145,9 @@
     const file = sourceFile
     reanalyzeMessage = null
     reanalyzing = 'Decoding …'
+    // Playback pauses: its float buffer would push a long song over NFR-6 (Player.releaseAudio).
+    player?.releaseAudio()
+    playing = false
     const started = performance.now()
     const client = new AnalysisClient()
     const ready = client.load(method).catch(() => undefined) // a failed load shows in analyze
@@ -293,7 +296,7 @@
   }
 
   async function toggle() {
-    if (!player) return
+    if (!player || reanalyzing) return
     if (player.playing) {
       player.stop()
       playing = false
@@ -442,7 +445,9 @@
       </dl>
 
       <div class="controls">
-        <button type="button" class="play" onclick={toggle}>{playing ? 'Stop' : 'Play'}</button>
+        <button type="button" class="play" onclick={toggle} disabled={reanalyzing !== null}>
+          {playing ? 'Stop' : 'Play'}
+        </button>
         <span class="time" aria-label="Playhead">{formatTime(position, 0.1)}</span>
 
         <fieldset>

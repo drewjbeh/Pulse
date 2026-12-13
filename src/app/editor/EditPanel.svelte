@@ -341,7 +341,7 @@
     </button>
     <p class="hint" role="status">
       {reanalyzeMessage ??
-        'Tap along above to use your tempo as the hint. Essentia follows it within ±15%; Beat This! moves to the nearest pulse level.'}
+        'Tap along above to use your tempo as the hint. Essentia follows it within ±15%; Beat This! moves to the nearest pulse level. Playback pauses while it runs.'}
     </p>
   </fieldset>
 
