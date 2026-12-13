@@ -246,6 +246,16 @@ describe('applyTempo (tempo chips)', () => {
     expect(other.sections[0]!.bpm).toBe(180)
     expect(other.mode).toBe('fixed')
   })
+
+  it('re-tracks other chips where it can, else sets the grid; never ×2 or ×½', () => {
+    const retracked = song(6, 0.5, 2 / 3)
+    const calls: number[] = []
+    const retrack = (_: unknown, bpm: number) => (calls.push(bpm), retracked)
+    expect(applyTempo(song(8), 180, retrack)).toBe(retracked)
+    expect(applyTempo(song(4), 240, retrack).beats).toHaveLength(7)
+    expect(calls).toEqual([180])
+    expect(applyTempo(song(8), 180, () => null).sections[0]!.bpm).toBe(180)
+  })
 })
 
 describe('mergeReanalysis', () => {

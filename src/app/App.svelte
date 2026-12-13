@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import type { RawBeats } from '../core/analysis/engine'
   import { defaultAccent, METER_CONFIDENCE_MIN } from '../core/analysis/post/build'
+  import { retrackAtTempo } from '../core/analysis/post/hint'
   import {
     addBeat,
     deleteBeat,
@@ -58,6 +60,9 @@
   let editMessage = $state<string | null>(null)
   // Re-analysis (FR-E3, FR-A6) decodes the file again: it is kept while the song is open.
   let sourceFile = $state.raw<File | null>(null)
+  // The engine's output of the latest analysis: with Beat This!'s frame activations (about
+  // 0.6 KB per second of audio), a tempo chip re-tracks without running the model again.
+  let analyzed: { engine: string; raw: RawBeats } | null = null
   let reanalyzing = $state<string | null>(null)
   let reanalyzeMessage = $state<string | null>(null)
 
@@ -164,6 +169,7 @@
       if (sourceFile !== file) return // another song was opened meanwhile
       if (!result.beatMap.beats.length) throw new Error('no beat was found')
       const fresh = result.beatMap
+      analyzed = { engine: result.engine, raw: result.raw }
       const hint = tempoHint ? `, hint ${tempoHint} BPM` : ''
       edit(`Re-analyze (${engineName(result.engine)}${hint})`, (m) =>
         mergeReanalysis(keepEdits ? m : { ...m, beats: [] }, fresh),
@@ -177,6 +183,18 @@
       client.dispose()
       reanalyzing = null
     }
+  }
+
+  /**
+   * A ×2/3 or ×3/2 tempo chip (FR-E3): the latest analysis post-processed again with the chip as
+   * the hint, as one undo step that keeps edited beats, the nudge and the mode (FR-E6). Null
+   * without Beat This!'s activations, or when the map is from another engine (an undone
+   * re-analysis): the chip then sets a Fixed grid.
+   */
+  function retrackTempo(map: BeatMap, bpm: number): BeatMap | null {
+    if (analyzed?.engine !== map.engine) return null
+    const fresh = retrackAtTempo(analyzed.raw, map, bpm)
+    return fresh && mergeReanalysis(map, fresh)
   }
 
   /** Display time (nudge included) to the time of the tracked beat. */
@@ -233,6 +251,7 @@
     exportMessage = null
     reanalyzeMessage = null
     sourceFile = file
+    analyzed = null
     title = file.name.replace(/\.[^.]+$/, '')
     stage = { kind: 'decoding', name: file.name, progress: null }
     // The engine warmed up when the app opened or the user reached for a file (engine-warmup.ts);
@@ -257,6 +276,7 @@
           durationSec: imported.durationSec,
         })
         map = result.beatMap
+        analyzed = { engine: result.engine, raw: result.raw }
         peaks = result.peaks
       } finally {
         analysis.dispose() // the WASM heap never shrinks: a fresh worker per song (SPEC §6.4)
@@ -571,6 +591,7 @@
         onedit={edit}
         onmeterset={() => (accent = true)}
         onreanalyze={(options) => void reanalyze(options)}
+        {retrackTempo}
         {reanalyzing}
         {reanalyzeMessage}
         onselectbeat={(index) => (selectedBeat = index)}

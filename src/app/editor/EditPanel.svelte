@@ -37,6 +37,8 @@
     onmeterset: () => void
     onselectbeat: (index: number | null) => void
     onreanalyze: (options: ReanalyzeOptions) => void
+    /** Re-tracks the song at a chip's tempo (×2/3, ×3/2), or null where the analysis can't. */
+    retrackTempo: (map: BeatMap, bpm: number) => BeatMap | null
     /** What a running re-analysis is doing, or null. */
     reanalyzing: string | null
     reanalyzeMessage: string | null
@@ -51,6 +53,7 @@
     onmeterset,
     onselectbeat,
     onreanalyze,
+    retrackTempo,
     reanalyzing,
     reanalyzeMessage,
   }: Props = $props()
@@ -126,6 +129,16 @@
     onreanalyze({ method, tempoHint: hint, keepEdits })
   }
 
+  /** An alternative's level by its factor (tracked interval ÷ the map's). */
+  const levelName = (factor: number) =>
+    Math.abs(factor - 2) < 0.1
+      ? 'half time'
+      : Math.abs(factor - 0.5) < 0.05
+        ? 'double time'
+        : factor < 1
+          ? '×3/2 tempo'
+          : '×2/3 tempo'
+
   const range = () => selection ?? undefined
   const where = (label: string) => (scope ? `${label} (${scope})` : label)
 </script>
@@ -166,7 +179,8 @@
       <button
         type="button"
         class="chip"
-        onclick={() => onedit(`Tempo ${chip.bpm.toFixed(1)}`, (m) => applyTempo(m, chip.bpm))}
+        onclick={() =>
+          onedit(`Tempo ${chip.bpm.toFixed(1)}`, (m) => applyTempo(m, chip.bpm, retrackTempo))}
       >
         {chip.bpm.toFixed(1)}
       </button>
@@ -355,10 +369,9 @@
           onclick={() =>
             onedit(`Restore ${formatTime(alternative.start)}`, (m) => applyAlternative(m, index))}
         >
-          {formatTime(alternative.start)}–{formatTime(alternative.end)}: as tracked ({alternative.factor >
-          1
-            ? 'half time'
-            : 'double time'})
+          {formatTime(alternative.start)}–{formatTime(alternative.end)}: as tracked ({levelName(
+            alternative.factor,
+          )})
         </button>
       {/each}
     </fieldset>

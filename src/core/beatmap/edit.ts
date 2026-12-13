@@ -303,13 +303,19 @@ export function mergeReanalysis(previous: BeatMap, analysed: BeatMap): BeatMap {
 
 /**
  * Picks a tempo chip (FR-E3): ×2 and ×½ of the current tempo re-count the beats too
- * (`scaleTempo`); any other tempo sets the Fixed grid (`setBpm`).
+ * (`scaleTempo`). Any other tempo (×2/3, ×3/2) is re-tracked at that level by `retrack` where the
+ * analysis allows it (Beat This!, core/analysis/post/hint.ts `retrackAtTempo`); otherwise it sets
+ * the Fixed grid (`setBpm`).
  */
-export function applyTempo(map: BeatMap, bpm: number): BeatMap {
+export function applyTempo(
+  map: BeatMap,
+  bpm: number,
+  retrack?: (map: BeatMap, bpm: number) => BeatMap | null,
+): BeatMap {
   const ratio = bpm / map.globalBpm
   if (Math.abs(ratio - 2) < 0.04) return { ...scaleTempo(map, 2), globalBpm: bpm }
   if (Math.abs(ratio - 0.5) < 0.01) return { ...scaleTempo(map, 0.5), globalBpm: bpm }
-  return setBpm(map, bpm)
+  return retrack?.(map, bpm) ?? setBpm(map, bpm)
 }
 
 /** Taps older than this start a new count. */

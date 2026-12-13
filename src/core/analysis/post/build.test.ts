@@ -11,6 +11,7 @@ import {
   regularityConfidence,
   tempoCandidates,
 } from './build'
+import { retrackAtTempo } from './hint'
 
 const options = { engine: 'test', sourceSampleRate: 44_100, durationSec: 40 }
 
@@ -323,6 +324,35 @@ describe('buildBeatMap with frame activations (Beat This!)', () => {
     const intervals = t.slice(1).map((x, i) => x - t[i]!)
     expect(Math.min(...intervals)).toBeGreaterThan(0.25) // the spurious peaks are gone
     expect(beatMap.alternatives).toEqual([])
+  })
+
+  it('re-tracks at a tempo chip as re-analysis with that hint would, without the audio', () => {
+    const { raw } = tripletSong(30)
+    const { beatMap: analysed } = buildBeatMap(raw, audio, opts)
+    const chip = analysed.bpmCandidates.find(
+      (c) => Math.abs(c.bpm / analysed.globalBpm - 2 / 3) < 0.02,
+    )
+    expect(chip).toBeDefined()
+    const map = retrackAtTempo(raw, analysed, chip!.bpm)!
+    const hinted = buildBeatMap(raw, audio, { ...opts, tempoHint: chip!.bpm }).beatMap
+    expect(map.beats).toEqual(hinted.beats)
+    expect(map.globalBpm).toBeGreaterThan(137)
+    expect(map.globalBpm).toBeLessThan(143)
+    expect(map.sections[0]!.meter).toEqual({ num: 4, den: 4 })
+  })
+
+  it('re-tracks at a chip an octave off the level too (×2/3, then ×½)', () => {
+    const { raw } = tripletSong(30)
+    const { beatMap: analysed } = buildBeatMap(raw, audio, opts)
+    const bpm = retrackAtTempo(raw, analysed, 70)!.globalBpm
+    expect(bpm).toBeGreaterThan(68.5)
+    expect(bpm).toBeLessThan(71.5)
+  })
+
+  it('needs frame activations', () => {
+    const { raw } = tripletSong(30)
+    const { beatMap: analysed } = buildBeatMap(raw, audio, opts)
+    expect(retrackAtTempo({ ...raw, activation: undefined }, analysed, 140)).toBeNull()
   })
 
   it('keeps the model’s beats as they are with re-tracking off (the bench baseline)', () => {

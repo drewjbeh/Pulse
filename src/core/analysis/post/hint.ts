@@ -1,5 +1,7 @@
 import { scaleTempo } from '../../beatmap/edit'
 import type { BeatMap } from '../../beatmap/types'
+import type { RawBeats } from '../engine'
+import { buildBeatMap } from './build'
 
 /**
  * The tap-tempo hint for re-analysis (SPEC FR-A6).
@@ -30,4 +32,23 @@ export function applyTempoHint(map: BeatMap, hintBpm: number): BeatMap {
     else break
   }
   return out
+}
+
+/** Audio is read only by the meter heuristic, which frame activations replace. */
+const NO_AUDIO = new Float32Array(0)
+
+/**
+ * A tempo chip at another pulse level (FR-E3), without running the model again: the song's
+ * analysis post-processed afresh with the chip's tempo as the hint. Only Beat This! keeps what
+ * that needs (its frame activations); null for other engines, which then set a Fixed grid.
+ */
+export function retrackAtTempo(raw: RawBeats, map: BeatMap, bpm: number): BeatMap | null {
+  if (!raw.activation || raw.beats.length < 4) return null
+  const { beatMap } = buildBeatMap(raw, NO_AUDIO, {
+    engine: map.engine,
+    sourceSampleRate: map.sourceSampleRate,
+    durationSec: map.duration,
+    tempoHint: bpm,
+  })
+  return beatMap.beats.length ? applyTempoHint(beatMap, bpm) : null
 }

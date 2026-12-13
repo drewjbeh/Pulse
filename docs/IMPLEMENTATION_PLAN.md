@@ -129,6 +129,7 @@ Carried into M2/M3:
   - Result: no more double or triple clicks, and steady bars. GTZAN Acc2 96.2%, **so gate A now passes** (beat F 0.890, downbeat F 0.771).
   - The tap-tempo hint also picks ×2/3 or ×3/2 of the model's level (for triplet feel: *Laid to Rest* with a tapped 140 gives 138.7 BPM). Choosing that level automatically from the drums was rejected on the benchmarks.
   - The bench caches the model's logits (`bench/results/cache/`) and has `--no-retrack` for the old pipeline and `bench/src/song.ts` for one song.
+  - The ×2/3 and ×3/2 tempo chips re-track too, without running the model again: the page keeps the analysis (about 0.6 KB per second of audio) and post-processes it with the chip as the hint, 14–16 ms on desktop (`retrackAtTempo` in `core/analysis/post/hint.ts`). Edited beats, the nudge and the mode stay. Other engines' chips still set a Fixed grid.
 
 Open: Pixel timing of the re-tracking, your own hands-on pass, then gate B.
 
