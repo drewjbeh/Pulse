@@ -1,10 +1,16 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { InferenceSession } from 'onnxruntime-web'
-import { BeatThisEngine } from '../../src/core/analysis/beatthis/engine'
-import { MEL_BANDS } from '../../src/core/analysis/beatthis/melspec'
+import {
+  BeatThisEngine,
+  beatsFromLogits,
+  drumsFromMel,
+} from '../../src/core/analysis/beatthis/engine'
+import { logMelSpectrogram, MEL_BANDS, MEL_RATE } from '../../src/core/analysis/beatthis/melspec'
+import { ANALYSIS_SAMPLE_RATE } from '../../src/core/analysis/engine'
+import { resample } from '../../src/core/audio/resample'
 import type { BeatEngine } from '../../src/core/analysis/engine'
 import { buildBeatMap } from '../../src/core/analysis/post/build'
 import {
@@ -41,6 +47,8 @@ export interface TrackJob {
   genre: string
   audio: string
   method: BenchMethod
+  /** Pulse's re-tracking on the model's activations (default on; off for a baseline). */
+  retrack?: boolean
 }
 
 /** Beat This! through onnxruntime-web (WASM, one thread per bench worker), as in the app. */
@@ -71,6 +79,8 @@ export interface TrackResult {
   postMs: { pulseMs: number; meterMs: number; gridMs: number }
   heapMB: number
   raw: { bpm: number; confidence: number | null; beats: number[] }
+  /** Re-tracking's pulse level (a tempo factor of the model's). */
+  level: number | null
   map: {
     globalBpm: number
     bpmCandidates: number[]
@@ -113,16 +123,39 @@ export async function analyzeTrack(job: TrackJob): Promise<TrackResult> {
   const durationSec = song.frames / song.sourceRate
 
   started = performance.now()
-  const engine: BeatEngine =
-    job.method === 'multifeature' || job.method === 'degara'
-      ? new EssentiaEngine(essentia!, job.method)
-      : await beatThis(job.method)
-  const raw = await engine.analyze(song.analysis, { signal: new AbortController().signal })
+  const essentiaMethod = job.method === 'multifeature' || job.method === 'degara'
+  const engine: BeatEngine = essentiaMethod
+    ? new EssentiaEngine(essentia!, job.method as EssentiaMethod)
+    : await beatThis(job.method)
+  // Beat This!'s logits are cached per track (bench/results/cache), so post-processing changes
+  // re-run without the model.
+  const cache = join(root, 'bench/results/cache', job.method, job.dataset, `${job.id}.f32`)
+  let raw
+  if (job.method.startsWith('beatthis-') && existsSync(cache)) {
+    const values = new Float32Array(new Uint8Array(readFileSync(cache)).buffer)
+    const frames = values.length / 2
+    const spect = logMelSpectrogram(resample(song.analysis, ANALYSIS_SAMPLE_RATE, MEL_RATE))
+    raw = beatsFromLogits(
+      { beat: values.slice(0, frames), downbeat: values.slice(frames) },
+      drumsFromMel(spect),
+    )
+  } else {
+    raw = await engine.analyze(song.analysis, { signal: new AbortController().signal })
+    if (raw.activation) {
+      mkdirSync(dirname(cache), { recursive: true })
+      const { beat, downbeat } = raw.activation
+      const values = new Float32Array(beat.length * 2)
+      values.set(beat)
+      values.set(downbeat, beat.length)
+      writeFileSync(cache, new Uint8Array(values.buffer))
+    }
+  }
   const analyzeMs = performance.now() - started
-  const { beatMap, timings } = buildBeatMap(raw, song.analysis, {
+  const { beatMap, timings, level } = buildBeatMap(raw, song.analysis, {
     engine: engine.id,
     sourceSampleRate: song.sourceRate,
     durationSec,
+    retrack: job.retrack,
   })
   const follow = playedBeats(beatMap, 'follow')
   return {
@@ -140,6 +173,7 @@ export async function analyzeTrack(job: TrackJob): Promise<TrackResult> {
     },
     heapMB: Math.round((wasm?.HEAPU8.byteLength ?? 0) / 1e6),
     raw: { bpm: raw.bpm, confidence: raw.confidence, beats: round(raw.beats) },
+    level: level?.factor ?? null,
     map: {
       globalBpm: beatMap.globalBpm,
       bpmCandidates: beatMap.bpmCandidates.map((c) => Math.round(c.bpm * 100) / 100),

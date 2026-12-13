@@ -8,7 +8,7 @@ import type { BenchMethod, TrackJob, TrackResult } from './analyze'
 /**
  * M2 benchmark runner (SPEC §9.2, plan M2): every annotated track of a dataset through the app's
  * pipeline (see analyze.ts) on a pool of worker threads, one Essentia each.
- *   node bench/dist/run.js <ballroom|gtzan> <multifeature|degara|beatthis-<checkpoint>> [--limit N] [--jobs N]
+ *   node bench/dist/run.js <ballroom|gtzan> <multifeature|degara|beatthis-<checkpoint>> [--limit N] [--jobs N] [--no-retrack]
  * Writes bench/results/m2/<method>/<dataset>.json; score it with bench/score.py.
  */
 
@@ -19,8 +19,10 @@ const option = (name: string) => {
   const at = args.indexOf(`--${name}`)
   return at === -1 ? undefined : args[at + 1]
 }
+const retrack = !args.includes('--no-retrack')
+const flags = new Set(['--no-retrack'])
 const [dataset = 'ballroom', method = 'multifeature'] = args.filter(
-  (a, i) => !a.startsWith('--') && !args[i - 1]?.startsWith('--'),
+  (a, i) => !a.startsWith('--') && !(args[i - 1]?.startsWith('--') && !flags.has(args[i - 1]!)),
 )
 const isMethod = (value: string): value is BenchMethod =>
   value === 'multifeature' || value === 'degara' || value.startsWith('beatthis-')
@@ -48,6 +50,7 @@ function tracks(): TrackJob[] {
           genre,
           audio: join(data, 'ballroom/BallroomData', genre, `${name}.wav`),
           method: engine,
+          retrack,
         })
     } else if (dataset === 'gtzan') {
       // gtzan_<genre>_<00000>.beats → genres/<genre>/<genre>.<00000>.wav
@@ -59,6 +62,7 @@ function tracks(): TrackJob[] {
         genre,
         audio: join(data, 'gtzan/genres', genre, `${genre}.${number}.wav`),
         method: engine,
+        retrack,
       })
     } else throw new Error(`unknown dataset ${dataset}`)
   }
@@ -66,7 +70,12 @@ function tracks(): TrackJob[] {
 }
 
 const list = tracks()
-const outFile = join(root, 'bench/results/m2', method, `${dataset}.json`)
+const outFile = join(
+  root,
+  'bench/results/m2',
+  retrack ? method : `${method}-noretrack`,
+  `${dataset}.json`,
+)
 mkdirSync(dirname(outFile), { recursive: true })
 const results: TrackResult[] = []
 const failures: { id: string; error: string }[] = []

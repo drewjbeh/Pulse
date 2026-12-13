@@ -35,6 +35,18 @@ export interface RawBeats {
   confidence: number | null
   /** Only if the engine provides them; otherwise Pulse's downbeat heuristic runs. */
   downbeats?: number[]
+  /** Frame activations, if the engine has them (Beat This!): Pulse re-tracks on them. */
+  activation?: Activation
+}
+
+/** A beat model's activations, one value per frame. */
+export interface Activation {
+  fps: number
+  /** Logits (Beat This!'s output): p = sigmoid(logit). */
+  beat: Float32Array
+  downbeat: Float32Array
+  /** The drum onset envelope at `fps` (post/retrack.ts), from the engine's spectrogram. */
+  drums: Float32Array
 }
 
 /** Essentia's RhythmExtractor2013 only accepts 44.1 kHz input. */

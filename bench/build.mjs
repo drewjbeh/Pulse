@@ -14,7 +14,7 @@ await build({
     target: 'node22',
     minify: false,
     rolldownOptions: {
-      input: { run: 'bench/src/run.ts', worker: 'bench/src/worker.ts' },
+      input: { run: 'bench/src/run.ts', worker: 'bench/src/worker.ts', song: 'bench/src/song.ts' },
       external: ['essentia.js', 'onnxruntime-web'],
       output: { format: 'es', entryFileNames: '[name].js' },
     },

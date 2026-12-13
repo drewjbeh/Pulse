@@ -114,9 +114,11 @@ scope.onmessage = async (event: MessageEvent<AnalysisRequest>) => {
       engine: engine.id,
       sourceSampleRate: request.sourceSampleRate,
       durationSec: request.durationSec,
+      tempoHint: request.tempoHint,
     })
     const timings = built.timings
-    // Then the pulse level nearest the hint (and the doubling of a hint over 200 BPM).
+    // Then the octave nearest the hint (and the doubling of a hint over 200 BPM): re-tracking
+    // already chose the level (×1, ×2/3, ×3/2) by the hint where the engine allows it.
     const beatMap = request.tempoHint
       ? applyTempoHint(built.beatMap, request.tempoHint)
       : built.beatMap

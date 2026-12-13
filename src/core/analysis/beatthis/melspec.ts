@@ -103,3 +103,31 @@ export function logMelSpectrogram(signal: Float32Array): Float32Array {
   }
   return out
 }
+
+/** Centre frequency of mel band `m` (Hz). */
+export function melBandCentreHz(m: number): number {
+  const mMin = hzToMel(F_MIN)
+  const mMax = hzToMel(F_MAX)
+  return melToHz(mMin + ((mMax - mMin) * (m + 1)) / (MEL_BANDS + 1))
+}
+
+/**
+ * Onset strength of a frequency range, per frame: the summed rise of the log-mel bands centred
+ * in [lowHz, highHz] from the previous frame (spectral flux). Zero for the first frame.
+ */
+export function melFlux(spect: Float32Array, lowHz: number, highHz: number): Float32Array {
+  const frames = spect.length / MEL_BANDS
+  const inRange: number[] = []
+  for (let m = 0; m < MEL_BANDS; m++) {
+    const hz = melBandCentreHz(m)
+    if (hz >= lowHz && hz <= highHz) inRange.push(m)
+  }
+  const out = new Float32Array(frames)
+  for (let f = 1; f < frames; f++) {
+    const row = f * MEL_BANDS
+    let rise = 0
+    for (const m of inRange) rise += Math.max(0, spect[row + m]! - spect[row - MEL_BANDS + m]!)
+    out[f] = rise
+  }
+  return out
+}

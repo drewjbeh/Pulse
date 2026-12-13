@@ -7,8 +7,9 @@ import type { BeatMap } from '../../beatmap/types'
  * Essentia takes a tempo range: ±15% of the hint. It can't track above 200 BPM (FR-A8), so a
  * faster hint asks for half of it, and `applyTempoHint` doubles the result.
  *
- * Beat This! takes no range: its beats are moved to the pulse level nearest the hint instead,
- * by the same ×2 and ×½ as the editor's (interpolated or dropped beats, never invented ones).
+ * Beat This! takes no range: re-tracking first picks ×1, ×2/3 or ×3/2 of its level by the hint
+ * (post/retrack.ts), then its beats are moved to the octave nearest the hint by the same ×2 and
+ * ×½ as the editor's (interpolated or dropped beats, never invented ones).
  */
 
 export const HINT_TOLERANCE = 0.15

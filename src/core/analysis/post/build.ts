@@ -1,8 +1,10 @@
 import type { Beat, BeatMap, BpmCandidate, Section } from '../../beatmap/types'
 import { ANALYSIS_SAMPLE_RATE, type RawBeats } from '../engine'
+import { trackBars, type BarResult } from './bars'
 import { beatFeatures, detectMeter, type MeterResult } from './downbeat'
 import { beatJitter, fitSections, stableBeats, suggestMode } from './grid'
-import { normalizePulse } from './pulse'
+import { normalizePulse, type PulseResult } from './pulse'
+import { retrack, type LevelChoice } from './retrack'
 
 /**
  * Pulse's post-processing (SPEC §6.4): raw engine beats → BeatMap.
@@ -32,11 +34,17 @@ export interface BuildOptions {
   /** The song's own rate (the analysis copy is always 44.1 kHz). */
   sourceSampleRate: number
   durationSec: number
+  /** The tap-tempo hint (FR-A6): with frame activations, it picks the pulse level. */
+  tempoHint?: number
+  /** Re-track on frame activations when the engine gives them (default); off for the bench's baseline. */
+  retrack?: boolean
 }
 
 export interface BuildResult {
   beatMap: BeatMap
   meter: MeterResult | null
+  /** The pulse level re-tracking chose, when the engine gave frame activations. */
+  level: LevelChoice | null
   /** Milliseconds per stage, for the benchmark (§9.2). */
   timings: { pulseMs: number; meterMs: number; gridMs: number }
 }
@@ -174,18 +182,60 @@ export function buildBeatMap(
     phaseConfidence: 0,
   }
   if (raw.beats.length < 4)
-    return { beatMap: empty, meter: null, timings: { pulseMs: 0, meterMs: 0, gridMs: 0 } }
+    return {
+      beatMap: empty,
+      meter: null,
+      level: null,
+      timings: { pulseMs: 0, meterMs: 0, gridMs: 0 },
+    }
 
   let started = performance.now()
-  const pulse = normalizePulse(raw.beats)
+  let pulse: PulseResult = normalizePulse(raw.beats)
+  // With frame activations (Beat This!), re-track at the pulse level the drums support.
+  let level: LevelChoice | null = null
+  const retracked =
+    raw.activation && options.retrack !== false
+      ? retrack(raw.activation, pulse.beats, options.tempoHint)
+      : null
+  if (retracked && retracked.beats.length >= 4) {
+    level = retracked.level
+    const model = pulse
+    // At a hinted level, the model's own level (re-tracked, without its double clicks) is the
+    // one alternative (FR-E3).
+    const own =
+      level.factor === 1 ? null : (retrack(raw.activation!, model.beats)?.beats ?? model.beats)
+    pulse = {
+      beats: retracked.beats,
+      interval: model.interval / level.factor,
+      alternatives: own
+        ? [{ start: own[0]!, end: own[own.length - 1]!, factor: level.factor, tracked: own }]
+        : model.alternatives,
+    }
+  }
   const pulseMs = performance.now() - started
 
   started = performance.now()
   // An engine that tracks downbeats (Beat This!) is used as it is; otherwise Pulse's heuristic.
-  const engineMeter = raw.downbeats?.length ? meterFromDownbeats(pulse.beats, raw.downbeats) : null
   let fromEngine: (MeterResult & { barPositions: number[] }) | null = null
   let meter: MeterResult
-  if (engineMeter && engineMeter.beatsPerBar >= 3) {
+  // Frame activations (Beat This!): bars tracked on the downbeat activation at the beats.
+  const bars: BarResult | null =
+    raw.activation && options.retrack !== false ? trackBars(pulse.beats, raw.activation) : null
+  // Otherwise an engine's own downbeats, as it gave them.
+  const engineMeter =
+    !bars && raw.downbeats?.length ? meterFromDownbeats(pulse.beats, raw.downbeats) : null
+  if (bars) {
+    fromEngine = {
+      beatsPerBar: bars.beatsPerBar,
+      phase: 0,
+      score: bars.share,
+      meterConfidence: bars.share,
+      phaseConfidence: bars.clarity,
+      candidates: [],
+      barPositions: bars.barPositions,
+    }
+    meter = fromEngine
+  } else if (engineMeter && engineMeter.beatsPerBar >= 3) {
     meter = fromEngine = engineMeter
   } else if (engineMeter && engineMeter.beatsPerBar === 2) {
     // Two-beat bars read as 4/4 (FR-A3): the engine's downbeats are beats 1 and 3, and Pulse's
@@ -244,6 +294,7 @@ export function buildBeatMap(
       alternatives: pulse.alternatives,
     },
     meter,
+    level,
     timings: { pulseMs, meterMs, gridMs },
   }
 }

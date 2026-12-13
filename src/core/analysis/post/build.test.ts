@@ -241,3 +241,94 @@ describe('Essentia → buildBeatMap', () => {
     30_000,
   )
 })
+
+describe('buildBeatMap with frame activations (Beat This!)', () => {
+  const FPS = 50
+  const logit = (p: number) => Math.log(p / (1 - p))
+
+  /**
+   * Triplet feel at 140 BPM as Beat This! `small0` hears *Laid to Rest*: beat peaks on every
+   * second triplet eighth (quarter-note triplets, 210 BPM) with a spurious one now and then,
+   * while the drums accent every third (the quarter notes). Downbeats every fourth quarter.
+   */
+  function tripletSong(durationSec: number) {
+    const frames = durationSec * FPS
+    const tatum = 60 / 140 / 3
+    const beat = new Float32Array(frames).fill(-6)
+    const downbeat = new Float32Array(frames).fill(-6)
+    const drums = new Float32Array(frames)
+    const modelBeats: number[] = []
+    for (let k = 0; 0.5 + k * tatum < durationSec - 0.5; k++) {
+      const t = 0.5 + k * tatum
+      const f = Math.round(t * FPS)
+      drums[f] = k % 3 === 0 ? 1.2 : 0.4
+      if (k % 2 === 0) {
+        beat[f] = 3
+        modelBeats.push(t)
+      }
+      if (k % 12 === 0) downbeat[f] = logit(0.9)
+    }
+    // Spurious peaks: double clicks between tracked beats.
+    for (const t of [5.05, 11.2, 17.6]) beat[Math.round(t * FPS)] = 2
+    const raw: RawBeats = {
+      beats: [...modelBeats, 5.05, 11.2, 17.6].sort((a, b) => a - b),
+      bpm: 210,
+      bpmCandidates: [{ bpm: 210, score: 1 }],
+      confidence: null,
+      activation: { fps: FPS, beat, downbeat, drums },
+    }
+    return { raw, modelBeats }
+  }
+
+  const audio = new Float32Array(44_100 * 30)
+  const opts = { ...options, durationSec: 30 }
+
+  it('re-tracks at a hinted level, on the drums, without double clicks, in 4/4', () => {
+    const { raw } = tripletSong(30)
+    const { beatMap, level } = buildBeatMap(raw, audio, { ...opts, tempoHint: 140 })
+    expect(level?.factor).toBeCloseTo(2 / 3)
+    expect(beatMap.globalBpm).toBeGreaterThan(137)
+    expect(beatMap.globalBpm).toBeLessThan(143)
+    const t = beatMap.beats.map((b) => b.t)
+    const intervals = t.slice(1).map((x, i) => x - t[i]!)
+    expect(Math.min(...intervals)).toBeGreaterThan(0.38)
+    expect(beatMap.sections[0]!.meter).toEqual({ num: 4, den: 4 })
+    // Bars from the downbeat activation: beat 1 on the downbeats (every 12 tatums from 0.5 s).
+    const bar = (60 / 140) * 4
+    for (const b of beatMap.beats.filter((b) => b.barPos === 1)) {
+      const phase = (((b.t - 0.5) % bar) + bar) % bar
+      expect(Math.min(phase, bar - phase)).toBeLessThan(0.03)
+    }
+  })
+
+  it("offers the model's own level back as an alternative", () => {
+    const { raw } = tripletSong(30)
+    const { beatMap } = buildBeatMap(raw, audio, { ...opts, tempoHint: 140 })
+    expect(beatMap.alternatives).toHaveLength(1)
+    expect(beatMap.alternatives![0]!.factor).toBeCloseTo(2 / 3)
+    const tracked = beatMap.alternatives![0]!.tracked
+    expect(tracked.length).toBeGreaterThan(beatMap.beats.length)
+    // Re-tracked at the model's level: none of its double clicks.
+    const gaps = tracked.slice(1).map((t, i) => t - tracked[i]!)
+    expect(Math.min(...gaps)).toBeGreaterThan(0.25)
+  })
+
+  it("keeps the model's level without a hint, minus its double clicks", () => {
+    const { raw } = tripletSong(30)
+    const { level, beatMap } = buildBeatMap(raw, audio, opts)
+    expect(level).toEqual({ factor: 1, fromHint: false })
+    expect(beatMap.globalBpm).toBeGreaterThan(205)
+    expect(beatMap.globalBpm).toBeLessThan(215)
+    const t = beatMap.beats.map((b) => b.t)
+    const intervals = t.slice(1).map((x, i) => x - t[i]!)
+    expect(Math.min(...intervals)).toBeGreaterThan(0.25) // the spurious peaks are gone
+    expect(beatMap.alternatives).toEqual([])
+  })
+
+  it('keeps the model’s beats as they are with re-tracking off (the bench baseline)', () => {
+    const { raw } = tripletSong(30)
+    const { level, beatMap } = buildBeatMap(raw, audio, { ...opts, retrack: false })
+    expect(level).toBeNull()
+    expect(beatMap.globalBpm).toBeGreaterThan(200)
+  })
+})
