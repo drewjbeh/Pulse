@@ -5,7 +5,7 @@ import {
   type BeatEngine,
   type RawBeats,
 } from '../engine'
-import { framesToBeats, predictFrames, type ChunkRunner } from './frames'
+import { CHUNK_FRAMES, framesToBeats, predictFrames, type ChunkRunner } from './frames'
 import { logMelSpectrogram, MEL_BANDS, MEL_FPS, MEL_RATE } from './melspec'
 
 /**
@@ -18,13 +18,15 @@ export class BeatThisEngine implements BeatEngine {
   constructor(
     readonly id: string,
     private readonly run: ChunkRunner,
+    /** Frames per model call (the model was trained on 1500, 30 s; shorter needs less memory). */
+    private readonly chunkFrames = CHUNK_FRAMES,
   ) {}
 
   async analyze(mono44k: Float32Array, options: AnalyzeOptions): Promise<RawBeats> {
     const signal = resample(mono44k, ANALYSIS_SAMPLE_RATE, MEL_RATE)
     const spect = logMelSpectrogram(signal)
     if (options.signal.aborted) throw new DOMException('Analysis cancelled', 'AbortError')
-    const logits = await predictFrames(spect, MEL_BANDS, this.run)
+    const logits = await predictFrames(spect, MEL_BANDS, this.run, this.chunkFrames)
     const { beats, downbeats } = framesToBeats(logits, MEL_FPS)
     if (beats.length < 2)
       return { beats: [], bpm: 0, bpmCandidates: [], confidence: 0, downbeats: [] }

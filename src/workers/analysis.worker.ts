@@ -6,7 +6,13 @@ import {
 } from '../core/analysis/essentia-engine'
 import { buildBeatMap } from '../core/analysis/post/build'
 import { BEAT_THIS_ID, createBeatThis, webGpuAvailable } from './beatthis-runtime'
-import type { AnalysisMethod, AnalysisRequest, AnalysisResponse, EngineInfo } from './protocol'
+import type {
+  AnalysisMethod,
+  AnalysisRequest,
+  AnalysisResponse,
+  BeatThisOptions,
+  EngineInfo,
+} from './protocol'
 
 /**
  * Analysis worker: runs the beat engine off the main thread, then Pulse's post-processing (pulse
@@ -27,7 +33,7 @@ interface Runtime {
 }
 
 let runtime: Promise<Runtime> | undefined
-let runtimeMethod: AnalysisMethod | undefined
+let runtimeMethod: string | undefined
 
 async function loadEssentia(method: EssentiaMethod): Promise<Runtime> {
   const start = performance.now()
@@ -49,9 +55,9 @@ async function loadEssentia(method: EssentiaMethod): Promise<Runtime> {
   }
 }
 
-async function loadBeatThis(): Promise<Runtime> {
+async function loadBeatThis(options: BeatThisOptions | undefined): Promise<Runtime> {
   const start = performance.now()
-  const engine = await createBeatThis()
+  const engine = await createBeatThis(options)
   const loadMs = performance.now() - start
   return {
     engine,
@@ -60,12 +66,13 @@ async function loadBeatThis(): Promise<Runtime> {
 }
 
 /** Loads the engine for `method` once per worker ('auto': Beat This! if WebGPU works). */
-function load(method: AnalysisMethod): Promise<Runtime> {
-  if (runtime && method === runtimeMethod) return runtime
-  runtimeMethod = method
+function load(method: AnalysisMethod, beatThis?: BeatThisOptions): Promise<Runtime> {
+  const key = `${method} ${JSON.stringify(beatThis ?? {})}`
+  if (runtime && key === runtimeMethod) return runtime
+  runtimeMethod = key
   runtime = (async () => {
     if (method === 'multifeature' || method === 'degara') return loadEssentia(method)
-    if (method === 'beatthis' || (await webGpuAvailable())) return loadBeatThis()
+    if (method === 'beatthis' || (await webGpuAvailable())) return loadBeatThis(beatThis)
     return loadEssentia('degara')
   })()
   return runtime
@@ -78,7 +85,7 @@ function reply(message: AnalysisResponse): void {
 scope.onmessage = async (event: MessageEvent<AnalysisRequest>) => {
   const request = event.data
   try {
-    const { engine, info } = await load(request.method ?? 'auto')
+    const { engine, info } = await load(request.method ?? 'auto', request.beatThis)
     if (request.type === 'load') {
       reply({ type: 'loaded', id: request.id, info: info() })
       return

@@ -1,11 +1,12 @@
 # Pulse — Technical Specification
 
-**Status:** v0.14 · 2026-12-11 · ready for implementation; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
+**Status:** v0.15 · 2026-12-11 · ready for implementation; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
 **Scope:** Offline smart metronome for practicing musicians. It detects tempo, beats and downbeats in an audio file, builds a click track that follows them, lets you practice with it (loop, slow down, count-in), and exports the click alone or mixed with the original audio.
 
 > Items tagged **[D#]** are confirmed decisions; **[Q#]** are still open. See §12.
 
 ### Changelog
+- **v0.15:** Beat This! memory work (`docs/bench/2026-12-11-m2b-beat-this.md`): 1000-frame chunks and ONNX Runtime's `simple` buffer cache cut the app process's GPU peak from 2.1 to about 1.0 GB for a 4-minute song, for 0.002 of beat F (GTZAN 0.883). **Q16 decided: NFR-6 restated** as a measured budget on the Pixel 6 Pro, < 1.2 GB renderer and < 1.1 GB app process for 15 minutes (measured 1 100 / 1 041 MB). Memory now counts the app process too, where WebView's GPU work runs on Android.
 - **v0.14:** **D5 changed: Beat This! `small0`** is the beat engine (M2/M2b; `docs/bench/2026-12-11-m2-gate-a.md`, `docs/bench/2026-12-11-m2b-beat-this.md`), run with ONNX Runtime's native WebGPU backend in the analysis worker; Essentia `degara` where there is no WebGPU. GTZAN beat F 0.885 (Essentia 0.80–0.81), downbeat F 0.77 (0.42–0.44); about 12–13 s for a 4-minute song on the Pixel. Its downbeats are used directly; two-beat bars read as 4/4 with Pulse's heuristic choosing beat 1 (FR-A3, Q15). **Open: memory** (850–930 MB on the Pixel against NFR-6's 600, §11).
 - **v0.13:** **Q15 decided:** separate meter and phase confidences. A clear 4/4 with an unclear downbeat (beat 1 against beat 3) keeps its bars with the accent off by default, instead of falling back to beats only (FR-A3, FR-A7, FR-C5, §7). On the seed songs: bars on 4 of 6 (was 2). Features are now floored relative to each frame's level and weighted by how much they vary, so a track without rhythm can't produce a confident meter.
 - **v0.12:** M1 post-processing (`core/analysis/post/`): pulse-level consistency, downbeats and meter, tempo sections, mode suggestion and tempo candidates, run in the analysis worker. Meters 3 and 4 are compared, and 2/4 reads as 4/4 (FR-A3). The BeatMap keeps the FR-A9 alternatives (§7).
@@ -159,7 +160,7 @@
 | NFR-3 | Analysis speed, 4-minute song | ≤ 5 s on a desktop (Apple M-series class), ≤ 15 s on the **Pixel 6 Pro** (APK WebView). |
 | NFR-4 | Export speed, 4-minute WAV mix at 100% | ≤ 3 s desktop, ≤ 8 s Pixel 6 Pro. At practice speed (stretching included): ≤ 15 s on the Pixel 6 Pro. |
 | NFR-5 | Playback | No dropouts at 50% speed with the click on the Pixel 6 Pro. Click-to-music sync error ≤ 5 ms. |
-| NFR-6 | Peak memory, 15-minute song | < 600 MB (decimal, 10⁶ bytes) in the WebView: analyze a mono copy and render the export in chunks. |
+| NFR-6 | Peak memory, 15-minute song | On the Pixel 6 Pro (12 GB RAM): **< 1.2 GB in the WebView renderer and < 1.1 GB in the app process** (where WebView's GPU work runs), decimal MB, page baseline included. Analyze a mono copy and render the export in chunks. Restated 2026-12-11 (Q16): the original < 600 MB was not reachable even with Essentia (765 MB for 15 minutes: page baseline plus the song's two copies come to about 500 MB), and Beat This! adds its runtime and GPU memory. Measured with the M2b defaults: 1 100 / 1 041 MB for 15 minutes, 920 / 1 018 MB for 4 minutes (`scripts/memory-pixel.mjs`). |
 | NFR-7 | Accuracy | Beat F-measure (±70 ms) ≥ 0.85; tempo Acc2 ≥ 95% on the evaluation set (§9). |
 | NFR-8 | Install size | App < 25 MB including the model. |
 | NFR-9 | Platforms | Desktop Chrome, Edge, Firefox and Safari 17+; Android 10+ with Chrome or WebView 120+ (APK). **Reference device: Google Pixel 6 Pro** (Tensor G1, 12 GB RAM). Every performance target is measured on it. |
@@ -444,7 +445,7 @@ Personal-set results are also **reported per slice** (metal, rock/indie, punk, p
 | Risk | Impact | Mitigation |
 |---|---|---|
 | Beat accuracy too low on your music | Wrong click | M2: Essentia failed gate A (beat F 0.80); Beat This! adopted (0.885 on GTZAN). Gate B on the personal set (M3) |
-| Beat This! memory on the Pixel (M2b: 850–930 MB in all for a 4-minute song) | NFR-6 failure, possible crashes on long songs | Find its share (ONNX Runtime heap, WebGPU buffers) and cut it; Essentia `degara` as the fallback for long songs |
+| Beat This! memory on the Pixel | NFR-6 (Q16 budget) exceeded on long songs or crashes under memory pressure | M2b: 1000-frame chunks and the `simple` buffer cache (15 minutes: 1 100 MB renderer, 1 041 MB app process, about 5% under the app-process budget). Further options: drop the 44.1 kHz analysis copy once the 22.05 kHz signal exists, a lower-rate analysis copy, Essentia `degara` for very long songs |
 | Downbeat heuristic is weak | Accents on the wrong beat | One-tap downbeat shift and meter change; ONNX for downbeats if the gate fails |
 | Essentia takes whole-signal input, so long songs use a lot of memory | Crash or slowness on 15-minute songs | Measured in the benchmark. Windowed analysis if needed |
 | Time-stretch CPU load causes dropouts on the Pixel 6 Pro | Playback glitches at < 100% speed | Measured in S2: the live audio thread is about 10× slower than an offline render. Mitigations: Signalsmith with split computation, `'playback'` buffers, e2e alignment guard; judge any engine change by live underruns on the Pixel |
@@ -455,7 +456,7 @@ Personal-set results are also **reported per slice** (metal, rock/indie, punk, p
 | Dense metal mixes (distorted guitars, double bass, blasts) blur onsets | Beat accuracy drops in your main genre | Per-slice reporting; pulse-level consistency (FR-A9); ONNX branch if the metal slice fails |
 | The tracker jumps between half time and double time within a song | Click flips speed mid-song | FR-A9 normalization plus range ×½ / ×2 |
 | Codec gaps (S4: AIFF in Chrome/WebView/Firefox, ALAC everywhere but Safari, AAC in Firefox on Linux) | Import fails | Pulse parses WAV/AIFF itself; errors name the format from Pulse's own sniffing; ffmpeg.wasm in v2 |
-| Decoding a long song with `decodeAudioData` takes too much memory (S4: +640 to +1 480 MB on the Pixel for 15 minutes) | Crash or NFR-6 failure on long songs | Streaming decode for long files (D9, §6.3). M1: still 550–660 MB in all for 15 minutes (MP3, Opus over NFR-6 by up to 60 MB; 48/96 kHz sources more), because the page's baseline (~190 MB) plus the two copies (318 MB) leave little room. Options for M2: a 22.05 kHz analysis copy if accuracy allows, the playback copy at 44.1/48 kHz for high-rate sources, or a relaxed NFR-6; together with Essentia's 1.08 GB, which fails NFR-6 anyway |
+| Decoding a long song with `decodeAudioData` takes too much memory (S4: +640 to +1 480 MB on the Pixel for 15 minutes) | Crash or NFR-6 failure on long songs | Streaming decode for long files (D9, §6.3). M1: still 550–660 MB in all for 15 minutes (MP3, Opus over NFR-6 by up to 60 MB; 48/96 kHz sources more), because the page's baseline (~190 MB) plus the two copies (318 MB) leave little room. NFR-6 was restated as a measured budget (Q16); Beat This! replaced Essentia (D5) |
 | WebKit decodes AAC in roughly quadratic time (S4: about 73 s for 15 minutes on an M-series Mac) | Long M4A imports hang in Safari | The streaming decode (WebKit's WebCodecs has AAC); until then a warning |
 | Decoders place sample 0 differently (S4: up to ±26 ms for some MP3s, HE-AAC and raw ADTS) | Exported beat data off against a DAW's decode | Document; correct known cases in the exports if needed (M5/M6). Pulse's own MP3 exports are exact (S5) |
 | OPFS quota on Android | Sessions can't be saved | Show usage, allow saving without audio (relink the file on open) |
@@ -485,3 +486,4 @@ Personal-set results are also **reported per slice** (metal, rock/indie, punk, p
 | Q12 | Reference device | Google Pixel 6 Pro | **decided** |
 | Q13 | Gate thresholds (§9.2) | As proposed | **decided** |
 | Q15 | Unclear downbeat in a clear meter | Keep the bars, accent off by default, UI says the downbeat is uncertain (separate phase confidence) | **decided** 2026-12-11 |
+| Q16 | Memory budget (NFR-6) | A measured budget on the Pixel 6 Pro: < 1.2 GB renderer, < 1.1 GB app process for 15 minutes (was < 600 MB, unreachable even with Essentia) | **decided** 2026-12-11 |

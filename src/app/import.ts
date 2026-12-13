@@ -40,6 +40,11 @@ export interface ImportOptions {
   onProgress?: (decodedSec: number, durationSec: number | null) => void
   /** Overrides the engine check (tests). */
   webkit?: boolean
+  /**
+   * Decode in the worker even where `decodeAudioData` would be faster, so the decoder's working
+   * memory goes away with the worker instead of staying in the page (memory work, M2b).
+   */
+  preferWorker?: boolean
 }
 
 const minutes = (sec: number) =>
@@ -153,13 +158,14 @@ export async function importAudio(file: Blob, options: ImportOptions = {}): Prom
         format,
       )
 
-    const path = chooseDecodePath({
+    const chosen = chooseDecodePath({
       kind: sniffed.kind,
       codec: info.codec,
       durationSec: expectedSec,
       canStream: info.canStream,
       webkit: options.webkit ?? isWebKitEngine(),
     })
+    const path = options.preferWorker && chosen === 'native' && info.canStream ? 'stream' : chosen
     let song: DecodedSong
     try {
       if (path === 'native') song = await decodeNative(file, info.sampleRate)

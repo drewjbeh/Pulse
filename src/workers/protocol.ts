@@ -26,10 +26,19 @@ export interface WorkerDiagnostics {
  */
 export type AnalysisMethod = 'auto' | 'beatthis' | EssentiaMethod
 
+/** Beat This! runtime knobs (bench and memory work; the app uses the defaults). */
+export interface BeatThisOptions {
+  /** ONNX Runtime's WebGPU storage-buffer cache ('bucket' by default). */
+  storageBufferCacheMode?: 'disabled' | 'lazyRelease' | 'simple' | 'bucket'
+  /** Spectrogram frames per model call (1500 = 30 s, as trained). */
+  chunkFrames?: number
+}
+
 export interface LoadRequest {
   type: 'load'
   id: number
   method?: AnalysisMethod
+  beatThis?: BeatThisOptions
 }
 
 export interface AnalyzeRequest {
@@ -38,6 +47,7 @@ export interface AnalyzeRequest {
   /** Mono, 44.1 kHz. Transferred, not copied: the sender loses access to the buffer. */
   audio: Float32Array
   method: AnalysisMethod
+  beatThis?: BeatThisOptions
   minBpm?: number
   maxBpm?: number
   /** The song's own rate and length, recorded in the BeatMap. */

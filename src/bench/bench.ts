@@ -1,4 +1,5 @@
 import { AnalysisClient } from '../app/analysis-client'
+import type { AnalysisMethod, BeatThisOptions } from '../workers/protocol'
 import { decodeForAnalysis } from '../app/decode'
 import type { EssentiaMethod } from '../core/analysis/essentia-engine'
 import { beatFMeasure, medianTempo, tempoAccuracy } from '../core/analysis/evaluate'
@@ -129,24 +130,45 @@ export function environment() {
   }
 }
 
+export interface SongRunOptions {
+  /** The engine ('auto': Beat This! with WebGPU, else Essentia degara). */
+  method?: AnalysisMethod
+  /** Load the engine after decoding instead of alongside it, so each phase's memory stands alone. */
+  sequential?: boolean
+  beatThis?: BeatThisOptions
+  /** Decode in the worker (stream) instead of decodeAudioData. */
+  preferWorker?: boolean
+}
+
 /**
  * A song from a URL the way the app opens it (M2b end-to-end check): `importAudio`, with the
- * engine loading in parallel as in App.svelte, then analysis ('auto': Beat This! with WebGPU).
+ * engine loading in parallel as in App.svelte (or after, `sequential`), then analysis. `marks`
+ * are wall-clock times (Date.now) for lining up memory samples taken on the same device.
  */
-export async function runSong(url: string) {
+export async function runSong(
+  url: string,
+  { method = 'auto', sequential = false, beatThis, preferWorker = false }: SongRunOptions = {},
+) {
+  const marks: Record<string, number> = { start: Date.now() }
   const started = performance.now()
   const client = new AnalysisClient()
-  const loading = client.load()
+  let loading = sequential ? null : client.load(method, beatThis)
   try {
     const blob = await (await fetch(url)).blob()
-    const imported = await importAudio(blob)
+    const imported = await importAudio(blob, { preferWorker })
+    marks.decoded = Date.now()
     const decodedAt = performance.now()
+    loading ??= client.load(method, beatThis)
     const info = await loading
+    marks.loaded = Date.now()
     const loadedAt = performance.now()
     const result = await client.analyze(imported.song.analysis, {
+      method,
+      ...(beatThis && { beatThis }),
       sourceSampleRate: imported.song.sourceRate,
       durationSec: imported.durationSec,
     })
+    marks.analyzed = Date.now()
     const map = result.beatMap
     return {
       url,
@@ -162,6 +184,7 @@ export async function runSong(url: string) {
       meter: map.sections[0]?.meter?.num ?? null,
       beats: map.beats.length,
       suggestedMode: map.suggestedMode,
+      marks,
     }
   } finally {
     client.dispose()

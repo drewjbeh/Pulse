@@ -18,7 +18,14 @@ from beat_this.inference import File2Beats
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "bench/datasets/data"
 dataset, checkpoint = sys.argv[1], sys.argv[2]
+# Optional third argument: frames per model call (the reference uses 1500 = 30 s).
+chunk = int(sys.argv[3]) if len(sys.argv) > 3 else 1500
 model = File2Beats(checkpoint_path=checkpoint, device="cpu", dbn=False)
+if chunk != 1500:
+    import beat_this.inference as inference
+    original = inference.split_predict_aggregate
+    inference.split_predict_aggregate = lambda spect, chunk_size, border_size, overlap_mode, model: original(
+        spect, chunk, border_size, overlap_mode, model)
 annotations = sorted((DATA / "annotations" / dataset / "annotations" / "beats").glob("*.beats"))
 results, failures = [], []
 for path in annotations:
@@ -55,8 +62,9 @@ for path in annotations:
     })
     if len(results) % 100 == 0:
         print(f"  {len(results)} done", flush=True)
-out = ROOT / "bench/results/m2" / f"beatthis-ref-{checkpoint}" / f"{dataset}.json"
+suffix = "" if chunk == 1500 else f"-chunk{chunk}"
+out = ROOT / "bench/results/m2" / f"beatthis-ref-{checkpoint}{suffix}" / f"{dataset}.json"
 out.parent.mkdir(parents=True, exist_ok=True)
-out.write_text(json.dumps({"dataset": dataset, "method": f"beatthis-ref-{checkpoint}",
+out.write_text(json.dumps({"dataset": dataset, "method": f"beatthis-ref-{checkpoint}{suffix}",
                            "date": datetime.now(timezone.utc).isoformat(), "results": results, "failures": failures}))
 print(f"done: {len(results)} analyzed, {len(failures)} failed -> {out}")

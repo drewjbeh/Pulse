@@ -67,9 +67,51 @@ Changes found on the way, with tests:
 - **NFR-3** (analysis of a 4-minute song ≤ 15 s): the analysis takes 12–13 s. From opening the file it is 17–18 s, because loading the engine (4–5.6 s) only partly overlaps the decode.
 - **NFR-6 fails:** the renderer peaks 570–680 MB above its 180–330 MB baseline, roughly 850–930 MB in all against 600. Essentia `degara` needed about 238 MB for 15 minutes (S1). Where the memory goes (ONNX Runtime's WASM heap, WebGPU buffers, the copies) is not yet measured.
 
+## Memory work (same day)
+
+`scripts/memory-pixel.mjs` runs one song through `runSong` with the engine loaded after the decode. A loop on the phone samples the **WebView renderer** and the **app process** every 100 ms, stamped by the phone's clock like the page's phase marks. The earlier figures counted the renderer only, but on Android WebView's GPU work runs in the app process, and that is where Beat This!'s WebGPU memory went.
+
+**4-minute song (*Nomad*), peak per process:**
+
+| Configuration | Analysis | Renderer | App process |
+|---|---|---|---|
+| Essentia `degara` | 2.0 s | (not separated) | ~280 MB (flat) |
+| Beat This!, 1500-frame chunks, `bucket` cache (the first integration) | 14.2 s | 917 MB | **2 109 MB** |
+| `simple` cache | 13.4 s | 895 MB | 1 437 MB |
+| **`simple`, 1000-frame chunks (now the default)** | **11.1 s** | **920 MB** | **1 018 MB** |
+| `simple`, 750 frames | – | 916 MB | 861 MB |
+| `simple`, 500 frames | 11.3 s | 914–933 MB | 702 MB |
+| `disabled` cache | crashes ("buffer used in submit while destroyed") | | |
+
+Chunk length against accuracy (GTZAN, the Python reference with shorter chunks):
+
+| Chunk | beat F | Acc2 | downbeat F |
+|---|---|---|---|
+| 1500 (as trained) | 0.885 | 93.5% | 0.772 |
+| **1000** | **0.883** | **93.2%** | **0.767** |
+| 500 | 0.873 | 90.5% | 0.731 |
+
+**Where the renderer's memory goes** (4 minutes, the defaults):
+
+| Phase | Renderer |
+|---|---|
+| Page baseline | 192 MB |
+| Decode | +269 MB (the two copies are about 84 MB; the rest is `decodeAudioData`'s working memory, which the page does not return) |
+| Engine load | +250 MB (ONNX Runtime itself about 220 MB: a 28 MB WASM module compiled; measured on desktop with a one-operation model) |
+| Analysis | +209 MB |
+
+Further findings:
+- Graph optimisation 'basic' instead of 'all': about 60 MB less, a few % slower (now the default).
+- Disabling the CPU arena and memory patterns changed nothing.
+- Decoding in a worker instead of `decodeAudioData` saves about 200 MB at the peak, but the decode took 11.8 s instead of 1.1 s. Not adopted.
+
+**15-minute file (`long-15min-mp3-cbr320-44.1k`), defaults:** analysis 36 s; renderer 1 100 MB, app process 1 041 MB. Essentia `degara`: 10 s, 765 MB renderer, app process flat.
+
+**NFR-6 restated (Q16, the user's choice):** the original 600 MB was not reachable even with Essentia. The new budget for 15 minutes is < 1.2 GB renderer and < 1.1 GB app process on the Pixel 6 Pro (12 GB RAM); the defaults meet it with about 9% and 5% to spare.
+
 ## Open
 
-- Memory (NFR-6): find and cut Beat This!'s share.
+- Memory: within the restated NFR-6 (Q16), with little margin on the app process at 15 minutes. Next savings, if needed: drop the 44.1 kHz analysis copy once the 22.05 kHz signal exists (about 160 MB at 15 minutes).
 - Loading the engine earlier (when the app opens), so it doesn't add 3–4 s.
 - Acc2: about a point short of 95%.
 - Re-run GTZAN through Pulse's own pipeline with the native backend (the 100-track parity check used WASM).

@@ -23,17 +23,26 @@ interface Timing {
   medianMs?: number
 }
 
-async function time(modelUrl: string, provider: 'webgpu' | 'wasm', runs = 3): Promise<Timing> {
+async function time(
+  modelUrl: string,
+  provider: 'webgpu' | 'wasm',
+  runs = 3,
+  frames = 1500,
+  options: Record<string, unknown> = {},
+): Promise<Timing> {
   try {
     const started = performance.now()
     const model = new Uint8Array(await (await fetch(modelUrl)).arrayBuffer())
-    const session = await ort.InferenceSession.create(model, { executionProviders: [provider] })
+    const session = await ort.InferenceSession.create(model, {
+      executionProviders: [provider],
+      ...options,
+    })
     const loadMs = performance.now() - started
-    const input = new Float32Array(1500 * 128).map((_, i) => 3 + Math.sin(i / 7))
+    const input = new Float32Array(frames * 128).map((_, i) => 3 + Math.sin(i / 7))
     const times: number[] = []
     for (let r = 0; r < runs + 1; r++) {
       const t = performance.now()
-      await session.run({ spect: new ort.Tensor('float32', input, [1, 1500, 128]) })
+      await session.run({ spect: new ort.Tensor('float32', input, [1, frames, 128]) })
       times.push(performance.now() - t)
     }
     await session.release()
