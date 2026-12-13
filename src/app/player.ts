@@ -149,6 +149,13 @@ export class Player {
     this.timer = setInterval(() => this.schedule(), TICK_MS)
   }
 
+  /** Moves the playhead; playing goes on from there. */
+  async seek(position: number) {
+    const to = Math.min(this.music.duration, Math.max(0, position))
+    if (this.playing) await this.play(to)
+    else this.startPosition = to
+  }
+
   stop() {
     if (this.source) {
       this.startPosition = this.position

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { renderDrumTrack } from '../../src/core/audio/synth'
 import { encodePcm, wavHeader } from '../../src/core/export/wav'
 import { trackForeignRequests } from './helpers'
@@ -15,6 +15,17 @@ function grooveWav(bpm: number) {
   return { buffer: Buffer.concat([header, data]), beats: track.beats.length }
 }
 
+async function openGroove(page: Page) {
+  const song = grooveWav(126)
+  await page.setInputFiles('input[type=file]', {
+    name: 'groove.wav',
+    mimeType: 'audio/wav',
+    buffer: song.buffer,
+  })
+  await expect(page.locator('#song-title')).toHaveText('groove', { timeout: 60_000 })
+  return song
+}
+
 test('opens a song, finds its beat and bars, plays it and exports the click', async ({
   page,
   context,
@@ -25,21 +36,15 @@ test('opens a song, finds its beat and bars, plays it and exports the click', as
   page.on('pageerror', (error) => errors.push(error.message))
   await page.goto('/')
 
-  const song = grooveWav(126)
-  await page.setInputFiles('input[type=file]', {
-    name: 'groove.wav',
-    mimeType: 'audio/wav',
-    buffer: song.buffer,
-  })
-  await expect(page.locator('#song-title')).toHaveText('groove', { timeout: 60_000 })
+  const song = await openGroove(page)
   const readout = page.locator('.readout')
   await expect(readout).toContainText(/12[56]\.\d BPM/)
   await expect(readout).toContainText('4/4')
   await expect(page.getByText('WAV, 44.1 kHz, mono')).toBeVisible()
 
-  await page.getByRole('button', { name: 'Play' }).click()
-  await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible()
-  await page.getByRole('button', { name: 'Stop' }).click()
+  await page.getByRole('button', { name: 'Play', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Stop', exact: true }).click()
 
   // The save dialog can't be driven here: fall back to a download.
   await page.evaluate(() => {
@@ -48,7 +53,7 @@ test('opens a song, finds its beat and bars, plays it and exports the click', as
   await page.locator('select[aria-label=Export]').selectOption('click')
   const [download] = await Promise.all([
     page.waitForEvent('download'),
-    page.getByRole('button', { name: 'Export' }).click(),
+    page.getByRole('button', { name: 'Export', exact: true }).click(),
   ])
   expect(download.suggestedFilename()).toBe('groove – click.wav')
   const stream = await download.createReadStream()
@@ -61,4 +66,50 @@ test('opens a song, finds its beat and bars, plays it and exports the click', as
 
   expect(errors).toEqual([])
   expect(foreign).toEqual([])
+})
+
+test('edits the beat map with undo and redo, and exports it as JSON', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  await page.goto('/')
+  await openGroove(page)
+  const readout = page.locator('.readout')
+  await expect(page.locator('canvas')).toBeVisible()
+
+  const tempo = async () => Number((await readout.textContent())!.match(/([\d.]+) BPM/)![1])
+  const before = await tempo()
+  await page.getByRole('button', { name: '×2', exact: true }).click()
+  await expect.poll(tempo).toBeCloseTo(before * 2, 0)
+  await page.getByRole('button', { name: 'Undo', exact: true }).click()
+  await expect.poll(tempo).toBeCloseTo(before, 0)
+  await page.keyboard.press('ControlOrMeta+Shift+z')
+  await expect.poll(tempo).toBeCloseTo(before * 2, 0)
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect.poll(tempo).toBeCloseTo(before, 0)
+
+  await page.getByRole('combobox', { name: 'Meter', exact: true }).selectOption('3/4')
+  await expect(readout).toContainText('3/4')
+  await page.getByRole('button', { name: '+10 ms' }).click()
+  await expect(page.getByText('Offset +10 ms')).toBeVisible()
+
+  await page.evaluate(() => {
+    ;(window as Window & { showSaveFilePicker?: unknown }).showSaveFilePicker = undefined
+  })
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Export beats (JSON)' }).click(),
+  ])
+  expect(download.suggestedFilename()).toBe('groove – beats.json')
+  const chunks: Buffer[] = []
+  for await (const chunk of await download.createReadStream()) chunks.push(chunk as Buffer)
+  const data = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+    beatMap: { offsetMs: number; sections: { meter: { num: number } }[] }
+    clicks: { t: number; barPos: number }[]
+  }
+  expect(data.beatMap.offsetMs).toBe(10)
+  expect(data.beatMap.sections[0]!.meter.num).toBe(3)
+  expect(data.clicks.length).toBeGreaterThan(40)
+  expect(new Set(data.clicks.map((c) => c.barPos))).toEqual(new Set([1, 2, 3]))
+
+  expect(errors).toEqual([])
 })

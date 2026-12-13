@@ -10,6 +10,7 @@ import type { ClickLevels } from '../core/click/render'
 import type { EssentiaMethod } from '../core/analysis/essentia-engine'
 import type { DecodedSong } from '../core/decode/sink'
 import type { WasmFeatures } from '../core/wasm-features'
+import type { Peaks } from '../core/waveform/peaks'
 
 export interface WorkerDiagnostics {
   wasm: WasmFeatures
@@ -80,6 +81,9 @@ export type AnalysisResponse =
       analyzeMs: number
       /** Post-processing time per stage. */
       postMs: { pulseMs: number; meterMs: number; gridMs: number }
+      /** Waveform peaks of the analysis copy (FR-E1), and the time they took. */
+      peaks: Peaks
+      peaksMs: number
       info: EngineInfo
     }
   | { type: 'error'; id: number; message: string }

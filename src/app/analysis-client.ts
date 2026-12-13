@@ -1,5 +1,6 @@
 import { ANALYSIS_SAMPLE_RATE, type RawBeats } from '../core/analysis/engine'
 import type { BeatMap } from '../core/beatmap/types'
+import type { Peaks } from '../core/waveform/peaks'
 import type {
   AnalysisMethod,
   AnalysisRequest,
@@ -15,6 +16,8 @@ export interface AnalysisResult {
   beatMap: BeatMap
   analyzeMs: number
   postMs: { pulseMs: number; meterMs: number; gridMs: number }
+  peaks: Peaks
+  peaksMs: number
   info: EngineInfo
 }
 
@@ -119,6 +122,8 @@ export class AnalysisClient {
       beatMap: response.beatMap,
       analyzeMs: response.analyzeMs,
       postMs: response.postMs,
+      peaks: response.peaks,
+      peaksMs: response.peaksMs,
       info: response.info,
     }
   }

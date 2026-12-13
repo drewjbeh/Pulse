@@ -1,9 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { defaultAccent, METER_CONFIDENCE_MIN } from '../core/analysis/post/build'
+  import { addBeat, deleteBeat, moveBeat, setMode, type Range } from '../core/beatmap/edit'
+  import { EditHistory } from '../core/beatmap/history'
   import type { BeatMap, ClickSound, TempoMode } from '../core/beatmap/types'
   import { clickEvents, playedBeats } from '../core/click/events'
   import type { DecodedSong } from '../core/decode/sink'
+  import type { Peaks } from '../core/waveform/peaks'
+  import { formatTime } from '../core/waveform/view'
+  import EditPanel from './editor/EditPanel.svelte'
+  import Waveform from './editor/Waveform.svelte'
   import { reloadWithUpdate, updateReady } from '../platform/service-worker'
   import { releaseEngine, takeEngine, warmEngine } from './engine-warmup'
   import { collectDiagnostics, type DiagnosticGroup } from './diagnostics'
@@ -29,11 +35,20 @@
   let format = $state('')
   let song = $state.raw<DecodedSong | null>(null)
   let beatMap = $state.raw<BeatMap | null>(null)
+  let peaks = $state.raw<Peaks | null>(null)
   let player = $state.raw<Player | null>(null)
   let playing = $state(false)
+  let position = $state(0)
+
+  // Editing (SPEC §4.3): every change is one step of the history; beatMap is its current map.
+  let history = $state.raw<EditHistory | null>(null)
+  let historyStep = $state(0) // bumped on each change, for the undo and redo buttons
+  let selection = $state.raw<Range | null>(null)
+  let selectedBeat = $state<number | null>(null)
+  let selectMode = $state(false)
+  let editMessage = $state<string | null>(null)
 
   // Click and mix settings.
-  let mode = $state<TempoMode>('fixed')
   let accent = $state(true)
   let subdivision = $state<1 | 2 | 3 | 4>(1)
   let sound = $state<ClickSound>('woodblock')
@@ -46,9 +61,15 @@
 
   const levels = { downbeat: 0, beat: -4, subdivision: -10 }
 
-  const events = $derived(
-    beatMap ? clickEvents(playedBeats(beatMap, mode), { subdivision, accentDownbeat: accent }) : [],
-  )
+  const played = $derived(beatMap ? playedBeats(beatMap) : [])
+  const events = $derived(clickEvents(played, { subdivision, accentDownbeat: accent }))
+  const undoState = $derived.by(() => {
+    void historyStep
+    return {
+      undo: history?.canUndo ? history.undoLabel : null,
+      redo: history?.canRedo ? history.redoLabel : null,
+    }
+  })
   const meterLabel = $derived.by(() => {
     const meter = beatMap?.sections[0]?.meter
     return meter ? `${meter.num}/${meter.den}` : 'beats only'
@@ -56,6 +77,72 @@
 
   $effect(() => player?.setClick({ events, sound, levels }))
   $effect(() => player?.setVolumes(musicDb, clickDb))
+
+  // The playhead follows playback.
+  $effect(() => {
+    if (!playing || !player) return
+    const current = player
+    let frame = requestAnimationFrame(function tick() {
+      position = current.position
+      frame = requestAnimationFrame(tick)
+    })
+    return () => cancelAnimationFrame(frame)
+  })
+
+  function edit(label: string, command: (map: BeatMap) => BeatMap) {
+    if (!history) return
+    editMessage = null
+    try {
+      beatMap = history.apply(label, command)
+      historyStep++
+    } catch (error) {
+      editMessage = error instanceof Error ? error.message : String(error)
+    }
+  }
+
+  function undo() {
+    if (!history?.canUndo) return
+    beatMap = history.undo()
+    historyStep++
+    selectedBeat = null
+  }
+
+  function redo() {
+    if (!history?.canRedo) return
+    beatMap = history.redo()
+    historyStep++
+    selectedBeat = null
+  }
+
+  function chooseMode(mode: TempoMode) {
+    edit(mode === 'fixed' ? 'Fixed grid' : 'Follow', (m) => setMode(m, mode))
+    selectedBeat = null
+  }
+
+  /** Display time (nudge included) to the time of the tracked beat. */
+  const trackedTime = (t: number) => t - (beatMap?.offsetMs ?? 0) / 1000
+
+  async function seek(t: number) {
+    position = t
+    await player?.seek(t)
+  }
+
+  function shortcut(event: KeyboardEvent) {
+    const target = event.target as HTMLElement | null
+    if (target?.closest('input, select, textarea')) return
+    const mod = event.ctrlKey || event.metaKey
+    if (mod && event.key.toLowerCase() === 'z') {
+      event.preventDefault()
+      if (event.shiftKey) redo()
+      else undo()
+    } else if (mod && event.key.toLowerCase() === 'y') {
+      event.preventDefault()
+      redo()
+    } else if (event.key === ' ' && !target?.closest('button') && player) {
+      event.preventDefault()
+      void toggle()
+    }
+  }
 
   onMount(() => {
     collectDiagnostics()
@@ -77,6 +164,12 @@
     playing = false
     song = null
     beatMap = null
+    peaks = null
+    history = null
+    selection = null
+    selectedBeat = null
+    position = 0
+    editMessage = null
     exportMessage = null
     title = file.name.replace(/\.[^.]+$/, '')
     stage = { kind: 'decoding', name: file.name, progress: null }
@@ -97,21 +190,24 @@
       let map: BeatMap
       try {
         // The analysis copy moves to the worker; playback keeps its own copy.
-        map = (
-          await analysis.analyze(imported.song.analysis, {
-            sourceSampleRate: imported.song.sourceRate,
-            durationSec: imported.durationSec,
-          })
-        ).beatMap
+        const result = await analysis.analyze(imported.song.analysis, {
+          sourceSampleRate: imported.song.sourceRate,
+          durationSec: imported.durationSec,
+        })
+        map = result.beatMap
+        peaks = result.peaks
       } finally {
         analysis.dispose() // the WASM heap never shrinks: a fresh worker per song (SPEC §6.4)
       }
+      history = new EditHistory(map)
       beatMap = map
       song = imported.song
-      mode = map.suggestedMode
       accent = defaultAccent(map) // FR-C5: on only when meter and downbeat are both clear
       const next = new Player(imported.song)
-      next.onEnded = () => (playing = false)
+      next.onEnded = () => {
+        playing = false
+        position = 0
+      }
       player = next
       stage = map.beats.length
         ? { kind: 'ready' }
@@ -142,6 +238,7 @@
     if (player.playing) {
       player.stop()
       playing = false
+      position = player.position
     } else {
       await player.play()
       playing = true
@@ -175,6 +272,28 @@
     }
   }
 
+  /**
+   * The beat map as JSON (FR-X3), with the clicks as played: what the user checked by ear, and
+   * the ground truth for gate B (plan M3).
+   */
+  async function exportBeats() {
+    if (!beatMap) return
+    const data = {
+      pulse: 1,
+      title,
+      exportedAt: new Date().toISOString(),
+      beatMap,
+      clicks: played.map(({ t, barPos }) => ({ t: Math.round(t * 1e4) / 1e4, barPos })),
+    }
+    const blob = new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' })
+    try {
+      await saveFile(blob, `${title} – beats.json`)
+      exportMessage = `Exported ${played.length} beats as JSON.`
+    } catch (error) {
+      exportMessage = `Export failed: ${error instanceof Error ? error.message : String(error)}`
+    }
+  }
+
   const minutes = (sec: number) =>
     `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`
 </script>
@@ -186,6 +305,8 @@
     <button type="button" onclick={() => void reloadWithUpdate()}>Reload</button>
   {/if}
 </div>
+
+<svelte:window onkeydown={shortcut} />
 
 <main
   ondragover={(event) => {
@@ -239,7 +360,7 @@
       <dl class="readout">
         <dt>Tempo</dt>
         <dd>
-          {beatMap.globalBpm.toFixed(1)} BPM{mode === 'fixed' && beatMap.sections.length > 1
+          {beatMap.globalBpm.toFixed(1)} BPM{beatMap.mode === 'fixed' && beatMap.sections.length > 1
             ? ` (${beatMap.sections.length} tempo sections)`
             : ''}
         </dd>
@@ -263,12 +384,19 @@
 
       <div class="controls">
         <button type="button" class="play" onclick={toggle}>{playing ? 'Stop' : 'Play'}</button>
+        <span class="time" aria-label="Playhead">{formatTime(position, 0.1)}</span>
 
         <fieldset>
           <legend>Tempo mode</legend>
           {#each ['fixed', 'follow'] as const as option (option)}
             <label>
-              <input type="radio" name="mode" value={option} bind:group={mode} />
+              <input
+                type="radio"
+                name="mode"
+                value={option}
+                checked={beatMap.mode === option}
+                onchange={() => chooseMode(option)}
+              />
               {option === 'fixed' ? 'Fixed grid' : 'Follow'}{beatMap.suggestedMode === option
                 ? ' (suggested)'
                 : ''}
@@ -311,6 +439,76 @@
         </label>
       </div>
 
+      <h3>Edit</h3>
+      <div class="controls">
+        <button
+          type="button"
+          class="ghost"
+          disabled={!undoState.undo}
+          onclick={undo}
+          title={undoState.undo ? `Undo ${undoState.undo}` : undefined}
+        >
+          Undo
+        </button>
+        <button
+          type="button"
+          class="ghost"
+          disabled={!undoState.redo}
+          onclick={redo}
+          title={undoState.redo ? `Redo ${undoState.redo}` : undefined}
+        >
+          Redo
+        </button>
+        <label class="switch">
+          <input type="checkbox" bind:checked={selectMode} />
+          Select a range
+        </label>
+        {#if selection}
+          <span class="hint">
+            Selected {formatTime(selection[0], 0.1)}–{formatTime(selection[1], 0.1)}
+          </span>
+          <button type="button" class="ghost" onclick={() => (selection = null)}>Clear</button>
+        {/if}
+      </div>
+      {#if editMessage}<p class="warn" role="status">{editMessage}</p>{/if}
+
+      {#if peaks}
+        <Waveform
+          {peaks}
+          duration={player.duration}
+          beats={played}
+          sections={beatMap.sections}
+          {position}
+          {playing}
+          editable={beatMap.mode === 'follow'}
+          {selectMode}
+          {selection}
+          {selectedBeat}
+          onseek={(t) => void seek(t)}
+          onselectbeat={(index) => (selectedBeat = index)}
+          onmovebeat={(index, t) => edit('Move beat', (m) => moveBeat(m, index, trackedTime(t)))}
+          onaddbeat={(t) => {
+            edit('Add beat', (m) => addBeat(m, trackedTime(t)))
+            selectedBeat = null
+          }}
+          ondeletebeat={(index) => {
+            edit('Delete beat', (m) => deleteBeat(m, index))
+            selectedBeat = null
+          }}
+          onselect={(range) => (selection = range)}
+        />
+      {/if}
+
+      <EditPanel
+        map={beatMap}
+        {selection}
+        {selectedBeat}
+        {position}
+        onedit={edit}
+        onmeterset={() => (accent = true)}
+        onselectbeat={(index) => (selectedBeat = index)}
+      />
+
       <h3>Export WAV</h3>
       <div class="controls">
         <label>
@@ -332,6 +530,9 @@
         <button type="button" onclick={exportSong} disabled={exporting}>
           {exporting ? 'Exporting …' : 'Export'}
         </button>
+      </div>
+      <div class="controls">
+        <button type="button" class="ghost" onclick={exportBeats}>Export beats (JSON)</button>
       </div>
       {#if exportMessage}<p class="hint" role="status">{exportMessage}</p>{/if}
     </section>
@@ -446,6 +647,23 @@
     display: inline-flex;
     gap: 0.4rem;
     align-items: center;
+  }
+
+  .time {
+    min-width: 4.5rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ghost {
+    min-height: 2.25rem;
+    padding: 0 0.75rem;
+    background: transparent;
+    color: var(--text);
+    border: 1px solid var(--text-muted);
+  }
+
+  .ghost:disabled {
+    opacity: 0.45;
   }
 
   .play {

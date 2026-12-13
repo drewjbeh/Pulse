@@ -124,6 +124,8 @@ Carried into M2/M3:
 
 ### M3 — Editor, then gate B (personal set) · **L**
 
+**Status 2026-12-13:** editor v1 built. ✅ Edit commands in `core/beatmap/edit.ts` (pure, unit-tested) and `EditHistory` (snapshot undo/redo, 200 steps). ✅ Waveform: peaks computed in the analysis worker from the mono copy (`core/waveform/peaks.ts`, 4× levels, 8-bit), Canvas drawing with beat markers, bar ruler, sections, selection and playhead; drag to scroll, pinch or Ctrl + wheel to zoom (`app/editor/Waveform.svelte`). ✅ Tools (`app/editor/EditPanel.svelte`): BPM entry, ×½/×2 on the song or a selection, tempo chips, tap tempo, meter (incl. none), downbeat ±1, nudge (now applied to playback and export), Follow-mode beat drag/add/delete, even out a selection, split sections with their own meter and BPM, FR-A9 restore. ✅ JSON export (BeatMap plus the clicks as played) for gate B. e2e: `tests/e2e/song.spec.ts`. Open: **re-analyze** (needs a second decode of the file; Beat This! is deterministic, so it only matters for a tempo hint or another engine), a check on the Pixel (touch gestures, drawing speed), then gate B.
+
 - **Waveform:** peaks computed in a worker at several zoom levels; Canvas rendering; zoom and scroll (pinch and wheel); playhead; bar or beat ruler; beat markers with downbeats emphasized.
 - **Global fixes:** ×½, ×2 (whole song **or selected range**), tempo-candidate chips, direct BPM entry, offset nudge, downbeat shift ±1, meter picker (including *none*), Fixed/Follow toggle, tap tempo and re-analyze.
 - **Per-beat editing:** drag, add, delete; re-fit a range as a grid; split into sections with their own meter and BPM; `userEdited` beats are kept through re-analysis.

@@ -1,10 +1,11 @@
-import type { BeatEngine } from '../core/analysis/engine'
+import { ANALYSIS_SAMPLE_RATE, type BeatEngine } from '../core/analysis/engine'
 import {
   EssentiaEngine,
   type EssentiaLike,
   type EssentiaMethod,
 } from '../core/analysis/essentia-engine'
 import { buildBeatMap } from '../core/analysis/post/build'
+import { computePeaks } from '../core/waveform/peaks'
 import { BEAT_THIS_ID, createBeatThis, webGpuAvailable } from './beatthis-runtime'
 import type {
   AnalysisMethod,
@@ -90,6 +91,10 @@ scope.onmessage = async (event: MessageEvent<AnalysisRequest>) => {
       reply({ type: 'loaded', id: request.id, info: info() })
       return
     }
+    // Peaks first: they need only the audio, and the engine may reuse its buffer.
+    const peaksStart = performance.now()
+    const peaks = computePeaks(request.audio, ANALYSIS_SAMPLE_RATE)
+    const peaksMs = performance.now() - peaksStart
     const start = performance.now()
     const raw = await engine.analyze(request.audio, {
       // Cancellation terminates this worker (the call blocks), so this signal never fires.
@@ -103,16 +108,21 @@ scope.onmessage = async (event: MessageEvent<AnalysisRequest>) => {
       sourceSampleRate: request.sourceSampleRate,
       durationSec: request.durationSec,
     })
-    reply({
-      type: 'result',
-      id: request.id,
-      engine: engine.id,
-      raw,
-      beatMap,
-      analyzeMs,
-      postMs: timings,
-      info: info(),
-    })
+    scope.postMessage(
+      {
+        type: 'result',
+        id: request.id,
+        engine: engine.id,
+        raw,
+        beatMap,
+        analyzeMs,
+        postMs: timings,
+        peaks,
+        peaksMs,
+        info: info(),
+      } satisfies AnalysisResponse,
+      peaks.levels.map((level) => level.data.buffer),
+    )
   } catch (error) {
     reply({
       type: 'error',
