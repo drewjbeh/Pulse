@@ -16,9 +16,16 @@ export interface PlayedBeat {
  * The beats the click follows. Follow mode: the tracked beats. Fixed mode: each section's
  * constant grid (`offset + k · 60/bpm`), from its start to the next section's, kept within the
  * tracked beats (no click over a silent intro or after the end). Bar positions come from the
- * nearest tracked beat, and run on through gaps.
+ * nearest tracked beat, and run on through gaps. The user's nudge (`offsetMs`, FR-E3) moves all
+ * of them.
  */
 export function playedBeats(map: BeatMap, mode: TempoMode = map.mode): PlayedBeat[] {
+  const shift = map.offsetMs / 1000
+  const beats = gridBeats(map, mode)
+  return shift ? beats.map((beat) => ({ ...beat, t: beat.t + shift })) : beats
+}
+
+function gridBeats(map: BeatMap, mode: TempoMode): PlayedBeat[] {
   const tracked = map.beats
   if (mode === 'follow' || map.sections.length === 0 || tracked.length === 0)
     return tracked.map(({ t, barPos }) => ({ t, barPos }))
