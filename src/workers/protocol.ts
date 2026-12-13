@@ -51,6 +51,8 @@ export interface AnalyzeRequest {
   beatThis?: BeatThisOptions
   minBpm?: number
   maxBpm?: number
+  /** Tap-tempo hint for re-analysis, BPM (FR-A6; core/analysis/post/hint.ts). */
+  tempoHint?: number
   /** The song's own rate and length, recorded in the BeatMap. */
   sourceSampleRate: number
   durationSec: number
@@ -102,6 +104,8 @@ export interface DecodeRequest {
   file: Blob
   /** 'pcm': Pulse's WAV/AIFF reader; 'stream': Mediabunny + WebCodecs (core/decode/route.ts). */
   path: 'pcm' | 'stream'
+  /** Only the analysis copy (re-analysis). */
+  analysisOnly?: boolean
 }
 
 export type DecodeWorkerRequest = InspectRequest | DecodeRequest

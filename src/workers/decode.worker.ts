@@ -104,7 +104,7 @@ function platformMp3Delay(): Promise<number> {
   return mp3DelayPromise
 }
 
-async function decodeStream(id: number, file: Blob) {
+async function decodeStream(id: number, file: Blob, analysisOnly = false) {
   const started = performance.now()
   const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
   try {
@@ -153,6 +153,7 @@ async function decodeStream(id: number, file: Blob) {
             channels: sinkChannels,
             expectedFrames: frames,
             endFrame: frames,
+            analysisOnly,
           })
         }
         const decoded = Array.from({ length: sample.numberOfChannels }, (_, planeIndex) => {
@@ -271,7 +272,7 @@ async function inspect(file: Blob): Promise<InspectInfo> {
 /** About 1 MB of sample data per chunk. */
 const PCM_CHUNK_FRAMES = 65_536
 
-async function decodePcm(id: number, file: Blob) {
+async function decodePcm(id: number, file: Blob, analysisOnly = false) {
   const started = performance.now()
   const format = await parsePcm(readFrom(file), file.size)
   const sink = new DecodeSink({
@@ -279,6 +280,7 @@ async function decodePcm(id: number, file: Blob) {
     channels: format.channels,
     expectedFrames: format.frames,
     endFrame: format.frames,
+    analysisOnly,
   })
   const blockAlign = format.channels * format.bytesPerSample
   const durationSec = format.frames / format.sampleRate
@@ -313,8 +315,8 @@ async function decodePcm(id: number, file: Blob) {
 async function handle(request: DecodeWorkerRequest) {
   if (request.type === 'inspect')
     post({ type: 'inspected', id: request.id, info: await inspect(request.file) })
-  else if (request.path === 'pcm') await decodePcm(request.id, request.file)
-  else await decodeStream(request.id, request.file)
+  else if (request.path === 'pcm') await decodePcm(request.id, request.file, request.analysisOnly)
+  else await decodeStream(request.id, request.file, request.analysisOnly)
 }
 
 scope.onmessage = (event: MessageEvent<DecodeWorkerRequest>) => {

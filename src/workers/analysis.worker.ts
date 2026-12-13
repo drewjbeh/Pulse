@@ -5,6 +5,7 @@ import {
   type EssentiaMethod,
 } from '../core/analysis/essentia-engine'
 import { buildBeatMap } from '../core/analysis/post/build'
+import { applyTempoHint, hintRange } from '../core/analysis/post/hint'
 import { computePeaks } from '../core/waveform/peaks'
 import { BEAT_THIS_ID, createBeatThis, webGpuAvailable } from './beatthis-runtime'
 import type {
@@ -96,18 +97,29 @@ scope.onmessage = async (event: MessageEvent<AnalysisRequest>) => {
     const peaks = computePeaks(request.audio, ANALYSIS_SAMPLE_RATE)
     const peaksMs = performance.now() - peaksStart
     const start = performance.now()
+    // A hint narrows the tempo range (Essentia follows it; Beat This! has no range).
+    const range: { minBpm?: number; maxBpm?: number } = request.tempoHint
+      ? hintRange(request.tempoHint)
+      : {}
+    const minBpm = request.minBpm ?? range.minBpm
+    const maxBpm = request.maxBpm ?? range.maxBpm
     const raw = await engine.analyze(request.audio, {
       // Cancellation terminates this worker (the call blocks), so this signal never fires.
       signal: new AbortController().signal,
-      ...(request.minBpm !== undefined && { minBpm: request.minBpm }),
-      ...(request.maxBpm !== undefined && { maxBpm: request.maxBpm }),
+      ...(minBpm !== undefined && { minBpm }),
+      ...(maxBpm !== undefined && { maxBpm }),
     })
     const analyzeMs = performance.now() - start
-    const { beatMap, timings } = buildBeatMap(raw, request.audio, {
+    const built = buildBeatMap(raw, request.audio, {
       engine: engine.id,
       sourceSampleRate: request.sourceSampleRate,
       durationSec: request.durationSec,
     })
+    const timings = built.timings
+    // Then the pulse level nearest the hint (and the doubling of a hint over 200 BPM).
+    const beatMap = request.tempoHint
+      ? applyTempoHint(built.beatMap, request.tempoHint)
+      : built.beatMap
     scope.postMessage(
       {
         type: 'result',

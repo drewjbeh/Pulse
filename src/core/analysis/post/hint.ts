@@ -1,0 +1,32 @@
+import { scaleTempo } from '../../beatmap/edit'
+import type { BeatMap } from '../../beatmap/types'
+
+/**
+ * The tap-tempo hint for re-analysis (SPEC FR-A6).
+ *
+ * Essentia takes a tempo range: ±15% of the hint. It can't track above 200 BPM (FR-A8), so a
+ * faster hint asks for half of it, and `applyTempoHint` doubles the result.
+ *
+ * Beat This! takes no range: its beats are moved to the pulse level nearest the hint instead,
+ * by the same ×2 and ×½ as the editor's (interpolated or dropped beats, never invented ones).
+ */
+
+export const HINT_TOLERANCE = 0.15
+const ESSENTIA_MAX_HINT = 200
+
+export function hintRange(hintBpm: number): { minBpm: number; maxBpm: number } {
+  const target = hintBpm > ESSENTIA_MAX_HINT ? hintBpm / 2 : hintBpm
+  return { minBpm: target * (1 - HINT_TOLERANCE), maxBpm: target * (1 + HINT_TOLERANCE) }
+}
+
+/** ×2 or ×½ until the tempo is within a factor √2 of the hint (at most twice each way). */
+export function applyTempoHint(map: BeatMap, hintBpm: number): BeatMap {
+  let out = map
+  for (let step = 0; step < 2 && out.globalBpm > 0 && out.beats.length > 1; step++) {
+    const ratio = hintBpm / out.globalBpm
+    if (ratio > Math.SQRT2) out = scaleTempo(out, 2)
+    else if (ratio < Math.SQRT1_2) out = scaleTempo(out, 0.5)
+    else break
+  }
+  return out
+}

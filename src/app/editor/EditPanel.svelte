@@ -18,6 +18,8 @@
     type Range,
   } from '../../core/beatmap/edit'
   import type { BeatMap, Meter } from '../../core/beatmap/types'
+  import type { AnalysisMethod } from '../../workers/protocol'
+  import type { ReanalyzeOptions } from './types'
   import { formatTime } from '../../core/waveform/view'
 
   /**
@@ -34,10 +36,24 @@
     /** FR-C5: setting a meter by hand switches the accent on. */
     onmeterset: () => void
     onselectbeat: (index: number | null) => void
+    onreanalyze: (options: ReanalyzeOptions) => void
+    /** What a running re-analysis is doing, or null. */
+    reanalyzing: string | null
+    reanalyzeMessage: string | null
   }
 
-  const { map, selection, selectedBeat, position, onedit, onmeterset, onselectbeat }: Props =
-    $props()
+  const {
+    map,
+    selection,
+    selectedBeat,
+    position,
+    onedit,
+    onmeterset,
+    onselectbeat,
+    onreanalyze,
+    reanalyzing,
+    reanalyzeMessage,
+  }: Props = $props()
 
   const METERS: (Meter | null)[] = [
     { num: 2, den: 4 },
@@ -96,6 +112,18 @@
   function meterSection(index: number, key: string) {
     onedit(`Section ${index + 1} meter ${key}`, (m) => setMeter(m, meterOf(key), index))
     if (key !== 'none') onmeterset()
+  }
+
+  // Re-analyze: engine, optional tempo hint (the last tap, else the current tempo), edits.
+  let method = $state<AnalysisMethod>('auto')
+  let hintOn = $state(false)
+  let hintBpm = $derived(tapped ?? Math.round(map.globalBpm))
+  let keepEdits = $state(true)
+  const edited = $derived(map.beats.filter((beat) => beat.userEdited).length)
+
+  function reanalyze() {
+    const hint = hintOn && hintBpm >= MIN_BPM && hintBpm <= MAX_BPM ? hintBpm : null
+    onreanalyze({ method, tempoHint: hint, keepEdits })
   }
 
   const range = () => selection ?? undefined
@@ -275,6 +303,46 @@
         </li>
       {/each}
     </ol>
+  </fieldset>
+
+  <fieldset>
+    <legend>Re-analyze</legend>
+    <label>
+      Engine
+      <select bind:value={method}>
+        <option value="auto">Best available</option>
+        <option value="beatthis">Beat This!</option>
+        <option value="degara">Essentia</option>
+      </select>
+    </label>
+    <label>
+      <input type="checkbox" bind:checked={hintOn} />
+      Tempo hint
+    </label>
+    {#if hintOn}
+      <input
+        type="number"
+        inputmode="decimal"
+        min={MIN_BPM}
+        max={MAX_BPM}
+        step="1"
+        aria-label="Tempo hint in BPM"
+        bind:value={hintBpm}
+      />
+    {/if}
+    {#if edited}
+      <label>
+        <input type="checkbox" bind:checked={keepEdits} />
+        Keep my {edited} edited {edited === 1 ? 'beat' : 'beats'}
+      </label>
+    {/if}
+    <button type="button" class="ghost" disabled={reanalyzing !== null} onclick={reanalyze}>
+      {reanalyzing ?? 'Re-analyze'}
+    </button>
+    <p class="hint" role="status">
+      {reanalyzeMessage ??
+        'Tap along above to use your tempo as the hint. Essentia follows it within ±15%; Beat This! moves to the nearest pulse level.'}
+    </p>
   </fieldset>
 
   {#if map.alternatives?.length}

@@ -19,6 +19,19 @@ function feed(sink: DecodeSink, channels: number, first: number, total: number, 
 }
 
 describe('DecodeSink', () => {
+  it('analysisOnly builds the same analysis copy and no playback copy', () => {
+    const options = { sourceRate: 48_000, channels: 2, expectedFrames: 96_000, endFrame: 96_000 }
+    const full = new DecodeSink(options)
+    const only = new DecodeSink({ ...options, analysisOnly: true })
+    feed(full, 2, 0, 96_000)
+    feed(only, 2, 0, 96_000)
+    const a = full.finish()
+    const b = only.finish()
+    expect(b.playback).toEqual([])
+    expect(b.frames).toBe(a.frames)
+    expect(Array.from(b.analysis)).toEqual(Array.from(a.analysis))
+  })
+
   it('drops priming and padding and keeps frames 0 to end exactly', () => {
     const end = 44_100 * 2 + 17
     const sink = new DecodeSink({

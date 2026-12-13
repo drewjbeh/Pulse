@@ -27,6 +27,8 @@ export interface AnalyzeOptions {
   beatThis?: BeatThisOptions
   minBpm?: number
   maxBpm?: number
+  /** Tap-tempo hint, BPM (FR-A6). */
+  tempoHint?: number
   /** Recorded in the BeatMap; default 44.1 kHz and the analysis copy's length. */
   sourceSampleRate?: number
   durationSec?: number
@@ -112,6 +114,7 @@ export class AnalysisClient {
       durationSec: options.durationSec ?? audio.length / ANALYSIS_SAMPLE_RATE,
       ...(options.minBpm !== undefined && { minBpm: options.minBpm }),
       ...(options.maxBpm !== undefined && { maxBpm: options.maxBpm }),
+      ...(options.tempoHint !== undefined && { tempoHint: options.tempoHint }),
     }
     const response = await this.send(request, [audio.buffer])
     if (response.type === 'error') throw new Error(response.message)

@@ -258,9 +258,10 @@ describe('mergeReanalysis', () => {
     expect(merged.beats[3]!.t).toBeCloseTo(2.52, 9)
   })
 
-  it('is the fresh analysis when nothing was edited', () => {
+  it('is the fresh analysis when nothing was edited, with the nudge and mode kept', () => {
     const fresh = song(8, 0.5, 1.02)
-    expect(mergeReanalysis(song(8), fresh)).toBe(fresh)
+    const previous = { ...nudge(song(8), 12), mode: 'fixed' as const }
+    expect(mergeReanalysis(previous, fresh)).toEqual({ ...fresh, offsetMs: 12, mode: 'fixed' })
   })
 })
 

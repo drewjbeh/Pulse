@@ -286,9 +286,11 @@ export function applyAlternative(map: BeatMap, index: number): BeatMap {
 
 /**
  * Re-analysis that keeps the user's edits (FR-E6): the fresh analysis everywhere, except that
- * beats the user edited replace any fresh beat within half a beat of them.
+ * beats the user edited replace any fresh beat within half a beat of them. The user's nudge and
+ * tempo mode stay as they were.
  */
-export function mergeReanalysis(previous: BeatMap, fresh: BeatMap): BeatMap {
+export function mergeReanalysis(previous: BeatMap, analysed: BeatMap): BeatMap {
+  const fresh = { ...analysed, offsetMs: previous.offsetMs, mode: previous.mode }
   const edited = previous.beats.filter((beat) => beat.userEdited)
   if (!edited.length) return fresh
   const period = fresh.globalBpm > 0 ? 60 / fresh.globalBpm : 0.5

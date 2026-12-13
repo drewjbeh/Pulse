@@ -45,6 +45,8 @@ export interface ImportOptions {
    * memory goes away with the worker instead of staying in the page (memory work, M2b).
    */
   preferWorker?: boolean
+  /** Only the analysis copy, for re-analysis: the playback copy comes back empty. */
+  analysisOnly?: boolean
 }
 
 const minutes = (sec: number) =>
@@ -101,7 +103,11 @@ function decodeAudioData(context: BaseAudioContext, data: ArrayBuffer): Promise<
 }
 
 /** The native path: `decodeAudioData` at the source rate, then into the same copies. */
-async function decodeNative(file: Blob, sampleRate: number | null): Promise<DecodedSong> {
+async function decodeNative(
+  file: Blob,
+  sampleRate: number | null,
+  analysisOnly = false,
+): Promise<DecodedSong> {
   // Decoding at the source rate leaves resampling to the sink, as on the other paths.
   const rate = sampleRate && sampleRate >= 8000 && sampleRate <= 192_000 ? sampleRate : 44_100
   const buffer = await decodeAudioData(
@@ -112,6 +118,7 @@ async function decodeNative(file: Blob, sampleRate: number | null): Promise<Deco
     sourceRate: buffer.sampleRate,
     channels: buffer.numberOfChannels,
     expectedFrames: buffer.length,
+    analysisOnly,
   })
   const channels = Array.from({ length: buffer.numberOfChannels }, (_, c) =>
     buffer.getChannelData(c),
@@ -168,8 +175,8 @@ export async function importAudio(file: Blob, options: ImportOptions = {}): Prom
     const path = options.preferWorker && chosen === 'native' && info.canStream ? 'stream' : chosen
     let song: DecodedSong
     try {
-      if (path === 'native') song = await decodeNative(file, info.sampleRate)
-      else song = (await worker.decode(file, path, options.onProgress)).song
+      if (path === 'native') song = await decodeNative(file, info.sampleRate, options.analysisOnly)
+      else song = (await worker.decode(file, path, options.onProgress, options.analysisOnly)).song
     } catch (error) {
       if (error instanceof DecodeWorkerError && error.kind === 'format')
         throw new ImportError(unreadable(format, error), format)

@@ -1,7 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { defaultAccent, METER_CONFIDENCE_MIN } from '../core/analysis/post/build'
-  import { addBeat, deleteBeat, moveBeat, setMode, type Range } from '../core/beatmap/edit'
+  import {
+    addBeat,
+    deleteBeat,
+    mergeReanalysis,
+    moveBeat,
+    setMode,
+    type Range,
+  } from '../core/beatmap/edit'
   import { EditHistory } from '../core/beatmap/history'
   import type { BeatMap, ClickSound, TempoMode } from '../core/beatmap/types'
   import { clickEvents, playedBeats } from '../core/click/events'
@@ -11,6 +18,8 @@
   import EditPanel from './editor/EditPanel.svelte'
   import Waveform from './editor/Waveform.svelte'
   import { reloadWithUpdate, updateReady } from '../platform/service-worker'
+  import { AnalysisClient } from './analysis-client'
+  import type { ReanalyzeOptions } from './editor/types'
   import { releaseEngine, takeEngine, warmEngine } from './engine-warmup'
   import { collectDiagnostics, type DiagnosticGroup } from './diagnostics'
   import { exportWav } from './export-client'
@@ -47,6 +56,10 @@
   let selectedBeat = $state<number | null>(null)
   let selectMode = $state(false)
   let editMessage = $state<string | null>(null)
+  // Re-analysis (FR-E3, FR-A6) decodes the file again: it is kept while the song is open.
+  let sourceFile = $state.raw<File | null>(null)
+  let reanalyzing = $state<string | null>(null)
+  let reanalyzeMessage = $state<string | null>(null)
 
   // Click and mix settings.
   let accent = $state(true)
@@ -119,6 +132,50 @@
     selectedBeat = null
   }
 
+  const engineName = (id: string) =>
+    id.startsWith('beatthis') ? 'Beat This!' : `Essentia ${id.replace('essentia-', '')}`
+
+  /**
+   * Re-analyzes the open song (FR-E3): decodes only the analysis copy again (the playback copy
+   * stays as it is), runs the chosen engine with the tap-tempo hint if one is given (FR-A6), and
+   * applies the result as one undo step, keeping edited beats if asked (FR-E6).
+   */
+  async function reanalyze({ method, tempoHint, keepEdits }: ReanalyzeOptions) {
+    if (!sourceFile || !history || reanalyzing) return
+    const file = sourceFile
+    reanalyzeMessage = null
+    reanalyzing = 'Decoding …'
+    const started = performance.now()
+    const client = new AnalysisClient()
+    const ready = client.load(method).catch(() => undefined) // a failed load shows in analyze
+    try {
+      const imported = await importAudio(file, { analysisOnly: true })
+      reanalyzing = 'Detecting beats …'
+      await ready
+      const result = await client.analyze(imported.song.analysis, {
+        method,
+        ...(tempoHint && { tempoHint }),
+        sourceSampleRate: imported.song.sourceRate,
+        durationSec: imported.durationSec,
+      })
+      if (sourceFile !== file) return // another song was opened meanwhile
+      if (!result.beatMap.beats.length) throw new Error('no beat was found')
+      const fresh = result.beatMap
+      const hint = tempoHint ? `, hint ${tempoHint} BPM` : ''
+      edit(`Re-analyze (${engineName(result.engine)}${hint})`, (m) =>
+        mergeReanalysis(keepEdits ? m : { ...m, beats: [] }, fresh),
+      )
+      selectedBeat = null
+      const seconds = ((performance.now() - started) / 1000).toFixed(1)
+      reanalyzeMessage = `Re-analyzed with ${engineName(result.engine)} in ${seconds} s: ${fresh.globalBpm.toFixed(1)} BPM. Undo goes back.`
+    } catch (error) {
+      reanalyzeMessage = `Re-analysis failed: ${error instanceof Error ? error.message : String(error)}`
+    } finally {
+      client.dispose()
+      reanalyzing = null
+    }
+  }
+
   /** Display time (nudge included) to the time of the tracked beat. */
   const trackedTime = (t: number) => t - (beatMap?.offsetMs ?? 0) / 1000
 
@@ -171,6 +228,8 @@
     position = 0
     editMessage = null
     exportMessage = null
+    reanalyzeMessage = null
+    sourceFile = file
     title = file.name.replace(/\.[^.]+$/, '')
     stage = { kind: 'decoding', name: file.name, progress: null }
     // The engine warmed up when the app opened or the user reached for a file (engine-warmup.ts);
@@ -506,6 +565,9 @@
         {position}
         onedit={edit}
         onmeterset={() => (accent = true)}
+        onreanalyze={(options) => void reanalyze(options)}
+        {reanalyzing}
+        {reanalyzeMessage}
         onselectbeat={(index) => (selectedBeat = index)}
       />
 

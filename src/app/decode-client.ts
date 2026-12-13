@@ -120,8 +120,9 @@ export class DecodeWorker {
     file: Blob,
     path: 'pcm' | 'stream',
     onProgress?: (decodedSec: number, durationSec: number) => void,
+    analysisOnly = false,
   ): Promise<WorkerDecodeResult> {
-    const reply = await this.request({ type: 'decode', file, path }, onProgress)
+    const reply = await this.request({ type: 'decode', file, path, analysisOnly }, onProgress)
     if (reply.type !== 'decoded') throw new Error(`unexpected reply ${reply.type}`)
     return { song: reply.song, info: reply.info }
   }

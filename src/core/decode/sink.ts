@@ -19,12 +19,14 @@ export interface SinkOptions {
   expectedFrames?: number
   /** Frames from here on are padding and dropped. */
   endFrame?: number
+  /** Build only the analysis copy (re-analysis: the song's playback copy already exists). */
+  analysisOnly?: boolean
 }
 
 export interface DecodedSong {
   /** Mono at ANALYSIS_SAMPLE_RATE. */
   analysis: Float32Array
-  /** One or two channels at `sourceRate`, full scale ±32767. */
+  /** One or two channels at `sourceRate`, full scale ±32767; empty with `analysisOnly`. */
   playback: Int16Array[]
   sourceRate: number
   sourceChannels: number
@@ -68,10 +70,9 @@ export class DecodeSink {
     this.analysis = new Float32Array(
       resampledLength(expectedFrames, sourceRate, ANALYSIS_SAMPLE_RATE),
     )
-    this.playback = Array.from(
-      { length: Math.min(2, channels) },
-      () => new Int16Array(expectedFrames),
-    )
+    this.playback = options.analysisOnly
+      ? []
+      : Array.from({ length: Math.min(2, channels) }, () => new Int16Array(expectedFrames))
   }
 
   /** Frames written so far. */
@@ -117,7 +118,7 @@ export class DecodeSink {
     if (count <= 0) return
     const at = this.written
     // Playback copy: 16-bit, first two channels.
-    if (at + count > this.playback[0]!.length)
+    if (this.playback.length && at + count > this.playback[0]!.length)
       this.playback = this.playback.map((channel) => grow(channel, at + count))
     this.playback.forEach((channel, c) => {
       const source = planes[c]!

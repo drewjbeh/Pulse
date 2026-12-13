@@ -113,3 +113,28 @@ test('edits the beat map with undo and redo, and exports it as JSON', async ({ p
 
   expect(errors).toEqual([])
 })
+
+test('re-analyzes with a tempo hint, as one undo step', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  await page.goto('/')
+  await openGroove(page)
+  const readout = page.locator('.readout')
+  const tempo = async () => Number((await readout.textContent())!.match(/([\d.]+) BPM/)![1])
+  const before = await tempo()
+
+  await page.getByRole('checkbox', { name: 'Tempo hint' }).check()
+  await page
+    .getByRole('spinbutton', { name: 'Tempo hint in BPM' })
+    .fill(String(Math.round(before * 2)))
+  await page.getByRole('button', { name: 'Re-analyze', exact: true }).click()
+  await expect(page.getByText(/Re-analyzed with .* in [\d.]+ s/)).toBeVisible({ timeout: 60_000 })
+  await expect.poll(tempo).toBeCloseTo(before * 2, 0)
+  await expect(page.getByRole('button', { name: 'Undo', exact: true })).toHaveAttribute(
+    'title',
+    /Undo Re-analyze \(.*hint/,
+  )
+  await page.getByRole('button', { name: 'Undo', exact: true }).click()
+  await expect.poll(tempo).toBeCloseTo(before, 0)
+  expect(errors).toEqual([])
+})
