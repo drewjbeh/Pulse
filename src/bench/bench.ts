@@ -138,6 +138,8 @@ export interface SongRunOptions {
   beatThis?: BeatThisOptions
   /** Decode in the worker (stream) instead of decodeAudioData. */
   preferWorker?: boolean
+  /** Start loading the engine this long before opening the song (the app's warm-up, M2b). */
+  warmFirstMs?: number
 }
 
 /**
@@ -147,12 +149,20 @@ export interface SongRunOptions {
  */
 export async function runSong(
   url: string,
-  { method = 'auto', sequential = false, beatThis, preferWorker = false }: SongRunOptions = {},
+  {
+    method = 'auto',
+    sequential = false,
+    beatThis,
+    preferWorker = false,
+    warmFirstMs = 0,
+  }: SongRunOptions = {},
 ) {
-  const marks: Record<string, number> = { start: Date.now() }
-  const started = performance.now()
   const client = new AnalysisClient()
   let loading = sequential ? null : client.load(method, beatThis)
+  if (warmFirstMs > 0) await new Promise((resolve) => setTimeout(resolve, warmFirstMs))
+  // From here: the user has picked the song.
+  const marks: Record<string, number> = { start: Date.now() }
+  const started = performance.now()
   try {
     const blob = await (await fetch(url)).blob()
     const imported = await importAudio(blob, { preferWorker })

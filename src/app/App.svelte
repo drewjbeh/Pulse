@@ -5,7 +5,7 @@
   import { clickEvents, playedBeats } from '../core/click/events'
   import type { DecodedSong } from '../core/decode/sink'
   import { reloadWithUpdate, updateReady } from '../platform/service-worker'
-  import { AnalysisClient } from './analysis-client'
+  import { releaseEngine, takeEngine, warmEngine } from './engine-warmup'
   import { collectDiagnostics, type DiagnosticGroup } from './diagnostics'
   import { exportWav } from './export-client'
   import { importAudio } from './import'
@@ -64,7 +64,11 @@
         (error: unknown) =>
           (diagnosticsFailure = error instanceof Error ? error.message : String(error)),
       )
-    return () => void player?.close()
+    warmEngine() // no song yet: the next thing is picking one
+    return () => {
+      releaseEngine()
+      void player?.close()
+    }
   })
 
   async function open(file: File) {
@@ -76,9 +80,9 @@
     exportMessage = null
     title = file.name.replace(/\.[^.]+$/, '')
     stage = { kind: 'decoding', name: file.name, progress: null }
-    // Load the beat engine (on the Pixel, 2–4 s for Beat This!) while the song decodes.
-    const analysis = new AnalysisClient()
-    const engineReady = analysis.load().catch(() => undefined)
+    // The engine warmed up when the app opened or the user reached for a file (engine-warmup.ts);
+    // if not, it loads now, while the song decodes.
+    const { client: analysis, ready: engineReady } = takeEngine()
     try {
       const imported = await importAudio(file, {
         onProgress: (decoded, total) => {
@@ -188,6 +192,7 @@
     event.preventDefault()
     dragging = true
   }}
+  ondragenter={() => warmEngine()}
   ondragleave={() => (dragging = false)}
   ondrop={dropped}
   class:dragging
@@ -201,7 +206,7 @@
   </header>
 
   <section class="open">
-    <label class="button">
+    <label class="button" onpointerdown={() => warmEngine()} onfocusin={() => warmEngine()}>
       Open audio file
       <input
         type="file"

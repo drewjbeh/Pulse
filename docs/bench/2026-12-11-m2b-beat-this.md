@@ -112,6 +112,6 @@ Further findings:
 ## Open
 
 - Memory: within the restated NFR-6 (Q16), with little margin on the app process at 15 minutes. Next savings, if needed: drop the 44.1 kHz analysis copy once the 22.05 kHz signal exists (about 160 MB at 15 minutes).
-- Loading the engine earlier (when the app opens), so it doesn't add 3–4 s.
+- ✅ Loading the engine earlier: it warms up when the app opens without a song and when the user reaches for a file (press or focus on the open button, a file dragged over the page), never after an analysis (an idle engine holds about 250 MB plus GPU memory while you practise). Pixel, engine warmed 6 s before the song is opened: waiting for it 18–147 ms instead of 2.4–4.7 s; open → result 14.9–17.0 s for 4-minute songs.
 - Acc2: about a point short of 95%.
 - Re-run GTZAN through Pulse's own pipeline with the native backend (the 100-track parity check used WASM).
