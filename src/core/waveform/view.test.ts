@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   barNumbers,
+  barStep,
   clampView,
   fitView,
   follow,
@@ -69,6 +70,12 @@ describe('beats on screen', () => {
 })
 
 describe('labels', () => {
+  it('thins bar lines to every 2nd, 4th, … bar when bars get close', () => {
+    expect(barStep(40, 8)).toBe(1)
+    expect(barStep(5, 8)).toBe(2)
+    expect(barStep(1.2, 28)).toBe(32)
+  })
+
   it('spaces time ticks by zoom', () => {
     expect(tickStep(0.2)).toBe(15)
     expect(tickStep(0.001)).toBe(0.1)

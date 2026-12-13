@@ -86,6 +86,16 @@ export function barNumbers(beats: readonly { t: number; barPos: number | null }[
   })
 }
 
+/**
+ * Every how many bars to draw a bar line (or label) so they sit at least `minPx` apart: 1, 2, 4,
+ * 8, … bars.
+ */
+export function barStep(pxPerBar: number, minPx: number): number {
+  let step = 1
+  while (step * pxPerBar < minPx && step < 1 << 12) step *= 2
+  return step
+}
+
 /** Spacing of time labels (seconds) so they sit at least `minPx` apart. */
 export function tickStep(secPerPx: number, minPx = 70): number {
   const steps = [0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300]

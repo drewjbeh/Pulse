@@ -6,6 +6,7 @@
   import { peakColumns, type Peaks } from '../../core/waveform/peaks'
   import {
     barNumbers,
+    barStep,
     clampView,
     fitView,
     follow,
@@ -195,8 +196,9 @@
       g.fillText(formatTime(t, step), x + 3, HEIGHT)
     }
 
-    // Section starts.
+    // Section starts; a label that would run into the previous one is left out.
     g.textBaseline = 'top'
+    let labelEnd = -Infinity
     sections.forEach((section, i) => {
       if (section.start < view.start - 1 || section.start > end) return
       const x = Math.round(xAt(view, section.start)) + 0.5
@@ -211,28 +213,44 @@
       }
       const meter = section.meter ? `${section.meter.num}/${section.meter.den}` : 'beats only'
       const bpm = section.bpm ? ` · ${section.bpm.toFixed(1)}` : ''
+      const text = `${meter}${bpm}`
+      const at = Math.max(x, 0) + 4
+      if (at < labelEnd + 8) return
+      const textWidth = g.measureText(text).width
+      g.fillStyle = c.bg
+      g.globalAlpha = 0.8
+      g.fillRect(at - 3, top + 1, textWidth + 6, 15)
+      g.globalAlpha = 1
       g.fillStyle = c.text
-      g.fillText(`${meter}${bpm}`, Math.max(x, 0) + 4, top + 2)
+      g.fillText(text, at, top + 2)
+      labelEnd = at + textWidth
     })
 
     // Beats, and bar numbers in the ruler.
     const first = Math.max(0, lowerBound(times, view.start - 1))
     const last = lowerBound(times, end + 1)
     const dense = (end - view.start) / Math.max(1, last - first) < 4 * view.secPerPx
-    let lastLabel = -Infinity
+    // Bar lines and numbers thin out to every 2nd, 4th, … bar as the bars get close.
+    const barsOnScreen = Math.max(1, (bars[Math.max(first, last - 1)] ?? 0) - (bars[first] ?? 0))
+    const pxPerBar =
+      (xAt(view, times[Math.max(first, last - 1)] ?? 0) - xAt(view, times[first] ?? 0)) /
+      barsOnScreen
+    const lineStep = barStep(pxPerBar, 6)
+    const labelStep = barStep(pxPerBar, 28)
     for (let i = first; i < last; i++) {
       const beat = beats[i]!
       const t = drag?.index === i ? drag.t : beat.t
       const x = Math.round(xAt(view, t)) + 0.5
-      const down = beat.barPos === 1
+      const bar = bars[i]!
+      const down = beat.barPos === 1 && (bar - 1) % lineStep === 0
+      if (beat.barPos === 1 && !down) continue
       if (down) {
         g.fillStyle = c.accent
-        g.fillRect(x - 0.5, top, 2, bottom - top)
-        if (x - lastLabel >= 28) {
+        g.fillRect(x - 0.5, top, lineStep === 1 ? 2 : 1, bottom - top)
+        if ((bar - 1) % labelStep === 0) {
           g.fillStyle = c.text
           g.textBaseline = 'middle'
-          g.fillText(String(bars[i]), x + 3, RULER / 2)
-          lastLabel = x
+          g.fillText(String(bar), x + 3, RULER / 2)
         }
       } else if (!dense) {
         g.fillStyle = c.text
