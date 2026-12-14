@@ -3,6 +3,7 @@ import type { ClickEvent } from '../core/click/events'
 import type { ClickLevels } from '../core/click/render'
 import { clickSamples } from '../core/click/sounds'
 import type { DecodedSong } from '../core/decode/sink'
+import { heardTime } from './clock'
 
 /**
  * Playback v0 (plan M1): the music as one AudioBufferSourceNode and the click as short buffers
@@ -86,11 +87,14 @@ export class Player {
     return this.source !== null
   }
 
-  /** Current position in the song, seconds. */
+  /**
+   * Current position in the song, seconds: what is coming out of the speakers now, so the
+   * playhead lines up with what is heard. Before the start lead has passed (and the output
+   * latency with it) the song is still at its start position.
+   */
   get position() {
     if (!this.playing) return this.startPosition
-    // Before the start lead has passed, the song is still at its start position.
-    const elapsed = Math.max(0, this.context.currentTime - this.startedAt)
+    const elapsed = Math.max(0, heardTime(this.context) - this.startedAt)
     return Math.min(this.duration, this.startPosition + elapsed)
   }
 
