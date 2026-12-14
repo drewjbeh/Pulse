@@ -138,3 +138,35 @@ test('re-analyzes with a tempo hint, as one undo step', async ({ page }) => {
   await expect.poll(tempo).toBeCloseTo(before, 0)
   expect(errors).toEqual([])
 })
+
+test('a touch moves the playhead unless Edit beats is on; sections shift on their own', async ({
+  page,
+}) => {
+  await page.goto('/')
+  await openGroove(page)
+  await page.getByRole('radio', { name: /^Follow/ }).check()
+  const canvas = page.locator('canvas')
+  const box = (await canvas.boundingBox())!
+  const deleteBeat = page.getByRole('button', { name: 'Delete beat' })
+  const playhead = page.getByLabel('Playhead', { exact: true }).and(page.locator('.time'))
+
+  // Whole-song view: beat markers lie a few pixels apart, so any tap is within reach of one.
+  await canvas.click({ position: { x: box.width * 0.6, y: box.height / 2 } })
+  await expect(playhead).not.toHaveText('0:00.0')
+  await expect(deleteBeat).toBeDisabled()
+
+  await page.getByRole('radio', { name: 'Edit beats' }).check()
+  await canvas.click({ position: { x: box.width * 0.3, y: box.height / 2 } })
+  await expect(deleteBeat).toBeEnabled()
+  await page.getByRole('radio', { name: 'Playhead' }).check()
+  await expect(deleteBeat).toBeDisabled()
+
+  await page.getByRole('button', { name: 'Split at playhead' }).click()
+  await page.getByRole('button', { name: 'Section 2: downbeat one beat later' }).click()
+  await expect(page.getByRole('button', { name: 'Undo', exact: true })).toHaveAttribute(
+    'title',
+    'Undo Section 2 downbeat later',
+  )
+  await page.getByRole('radio', { name: /^Fixed grid/ }).check()
+  await expect(page.getByRole('radio', { name: 'Edit beats' })).toBeDisabled()
+})

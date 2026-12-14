@@ -8,11 +8,13 @@
     MIN_BPM,
     nudge,
     refitRange,
+    scaleSectionTempo,
     scaleTempo,
     sectionAt,
     setBpm,
     setMeter,
     shiftDownbeat,
+    shiftSectionDownbeat,
     splitSection,
     tapBpm,
     type Range,
@@ -275,7 +277,10 @@
       >
         Even out selection
       </button>
-      <p class="hint">Drag a beat to move it, double-tap to add one.</p>
+      <p class="hint">
+        Choose <em>Edit beats</em> above the waveform, then drag a beat to move it or double-tap to add
+        one.
+      </p>
     {:else}
       <p class="hint">Switch to Follow to move, add or delete single beats.</p>
     {/if}
@@ -314,9 +319,57 @@
               onchange={(event) => sectionBpm(index, event.currentTarget.value)}
             />
           {/if}
+          <span class="group" role="group" aria-label="Section {index + 1}">
+            {#if section.meter}
+              <button
+                type="button"
+                class="ghost small"
+                aria-label="Section {index + 1}: downbeat one beat earlier"
+                onclick={() =>
+                  onedit(`Section ${index + 1} downbeat earlier`, (m) =>
+                    shiftSectionDownbeat(m, index, -1),
+                  )}
+              >
+                ◀
+              </button>
+              <button
+                type="button"
+                class="ghost small"
+                aria-label="Section {index + 1}: downbeat one beat later"
+                onclick={() =>
+                  onedit(`Section ${index + 1} downbeat later`, (m) =>
+                    shiftSectionDownbeat(m, index, 1),
+                  )}
+              >
+                ▶
+              </button>
+            {/if}
+            <button
+              type="button"
+              class="ghost small"
+              aria-label="Section {index + 1}: half time"
+              onclick={() =>
+                onedit(`Section ${index + 1} ×½`, (m) => scaleSectionTempo(m, index, 0.5))}
+            >
+              ×½
+            </button>
+            <button
+              type="button"
+              class="ghost small"
+              aria-label="Section {index + 1}: double time"
+              onclick={() =>
+                onedit(`Section ${index + 1} ×2`, (m) => scaleSectionTempo(m, index, 2))}
+            >
+              ×2
+            </button>
+          </span>
         </li>
       {/each}
     </ol>
+    <p class="hint">
+      A section runs to the next one. To change bars or tempo from a point on (say after a break),
+      split at the playhead there, then use ◀ ▶ (downbeat) or ×½ ×2 on the new section.
+    </p>
   </fieldset>
 
   <fieldset>
@@ -446,8 +499,14 @@
 
   .sections li {
     display: flex;
+    flex-wrap: wrap;
     gap: 0.5rem;
     align-items: center;
+  }
+
+  .ghost.small {
+    min-width: 2.5rem;
+    padding: 0 0.5rem;
   }
 
   .sections li.current .start {

@@ -12,9 +12,11 @@ import {
   renumberBars,
   scaleTempo,
   sectionAt,
+  scaleSectionTempo,
   setBpm,
   setMeter,
   shiftDownbeat,
+  shiftSectionDownbeat,
   splitSection,
   tapBpm,
 } from './edit'
@@ -128,6 +130,29 @@ describe('shiftDownbeat', () => {
 
   it('in a range only', () => {
     expect(bars(shiftDownbeat(song(8), 1, [3, 5]))).toEqual([1, 2, 3, 4, 4, 1, 2, 3])
+  })
+})
+
+describe('per section', () => {
+  // song(8): beats at 1, 1.5, … 4.5; a section from 3 s (the fifth beat) to the end.
+  const split = () => splitSection(song(8), 3)
+
+  it('moves one section’s downbeat, the rest stay', () => {
+    expect(bars(shiftSectionDownbeat(split(), 1, 1))).toEqual([1, 2, 3, 4, 4, 1, 2, 3])
+    expect(bars(shiftSectionDownbeat(split(), 1, -1))).toEqual([1, 2, 3, 4, 2, 3, 4, 1])
+    expect(bars(shiftSectionDownbeat(split(), 0, 1))).toEqual([4, 1, 2, 3, 1, 2, 3, 4])
+    expect(shiftSectionDownbeat(split(), 5, 1)).toEqual(split())
+  })
+
+  it('×2 and ×½ in one section only, without touching its neighbour’s first beat', () => {
+    const doubled = scaleSectionTempo(split(), 0, 2)
+    expect(doubled.beats.map((b) => b.t)).toEqual([
+      1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3, 3.5, 4, 4.5,
+    ])
+    expect(doubled.globalBpm).toBe(split().globalBpm)
+    const halved = scaleSectionTempo(split(), 0, 0.5)
+    expect(halved.beats.map((b) => b.t)).toEqual([1, 2, 3, 3.5, 4, 4.5])
+    expect(scaleSectionTempo(song(8), 0, 2).globalBpm).toBe(song(8).globalBpm * 2)
   })
 })
 

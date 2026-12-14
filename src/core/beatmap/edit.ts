@@ -116,12 +116,44 @@ function isolate(map: BeatMap, range?: Range): BeatMap {
 }
 
 /**
+ * What a range command acts on: the map with the range's ends split into section starts, those
+ * sections, and whether a time falls inside.
+ */
+interface Scope {
+  map: BeatMap
+  sections: number[]
+  has: (t: number) => boolean
+}
+
+function rangeScope(map: BeatMap, range?: Range): Scope {
+  const split = isolate(map, range)
+  return { map: split, sections: sectionsIn(split, range), has: (t) => inRange(t, range) }
+}
+
+function sectionScope(map: BeatMap, index: number): Scope {
+  const from = map.sections[index]!.start
+  const to = sectionEnd(map, index)
+  return { map, sections: [index], has: (t) => t >= from - 1e-9 && t < to - 1e-9 }
+}
+
+/**
  * ×2 or ×½ (FR-E3), for the whole song or a range. Beats: ×2 adds the midpoint between each
  * pair in the range; ×½ keeps every other beat, counting from the range's first downbeat so the
  * bars stay where they were. Fixed grids in the range double or halve their tempo.
  */
 export function scaleTempo(map: BeatMap, factor: 2 | 0.5, range?: Range): BeatMap {
-  const split = isolate(map, range)
+  const scaled = scaleIn(rangeScope(map, range), factor)
+  return range ? scaled : { ...scaled, globalBpm: map.globalBpm * factor }
+}
+
+/** ×2 or ×½ of one section (FR-E5), as `scaleTempo` does for a range. */
+export function scaleSectionTempo(map: BeatMap, index: number, factor: 2 | 0.5): BeatMap {
+  if (!map.sections[index]) return map
+  const scaled = scaleIn(sectionScope(map, index), factor)
+  return map.sections.length === 1 ? { ...scaled, globalBpm: map.globalBpm * factor } : scaled
+}
+
+function scaleIn({ map: split, sections: scaled, has }: Scope, factor: 2 | 0.5): BeatMap {
   const beats = split.beats
   let next: Beat[]
   if (factor === 2) {
@@ -129,17 +161,16 @@ export function scaleTempo(map: BeatMap, factor: 2 | 0.5, range?: Range): BeatMa
     beats.forEach((beat, i) => {
       next.push(beat)
       const after = beats[i + 1]
-      if (after && inRange(beat.t, range) && inRange(after.t, range))
-        next.push({ t: (beat.t + after.t) / 2, barPos: null })
+      const mid = after && (beat.t + after.t) / 2
+      if (mid !== undefined && has(beat.t) && has(mid)) next.push({ t: mid, barPos: null })
     })
   } else {
-    const inside = beats.flatMap((beat, i) => (inRange(beat.t, range) ? [i] : []))
+    const inside = beats.flatMap((beat, i) => (has(beat.t) ? [i] : []))
     const firstDown = inside.find((i) => beats[i]!.barPos === 1)
     const start = firstDown === undefined ? 0 : inside.indexOf(firstDown) % 2
     const drop = new Set(inside.filter((_, k) => (k - start) % 2 !== 0))
     next = beats.filter((_, i) => !drop.has(i))
   }
-  const scaled = sectionsIn(split, range)
   const renumbered = renumberBars({ ...split, beats: next }, { sections: scaled })
   const sections = split.sections.map((section, i) => {
     if (!scaled.includes(i) || !section.bpm || section.offset === undefined) return section
@@ -155,8 +186,7 @@ export function scaleTempo(map: BeatMap, factor: 2 | 0.5, range?: Range): BeatMa
       : section.offset
     return { ...section, bpm: section.bpm / 2, offset }
   })
-  const globalBpm = range ? split.globalBpm : split.globalBpm * factor
-  return { ...renumbered, sections, globalBpm }
+  return { ...renumbered, sections }
 }
 
 /**
@@ -164,8 +194,15 @@ export function scaleTempo(map: BeatMap, factor: 2 | 0.5, range?: Range): BeatMa
  * affected sections turns by one.
  */
 export function shiftDownbeat(map: BeatMap, delta: 1 | -1, range?: Range): BeatMap {
-  const split = isolate(map, range)
-  const affected = sectionsIn(split, range)
+  return shiftIn(rangeScope(map, range), delta)
+}
+
+/** Moves one section's downbeat by ±1 beat (FR-E5), e.g. after a break that drops a beat. */
+export function shiftSectionDownbeat(map: BeatMap, index: number, delta: 1 | -1): BeatMap {
+  return map.sections[index] ? shiftIn(sectionScope(map, index), delta) : map
+}
+
+function shiftIn({ map: split, sections: affected }: Scope, delta: 1 | -1): BeatMap {
   const beats = split.beats.map((beat) => {
     const index = sectionAt(split, beat.t)
     const meter = split.sections[index]?.meter?.num

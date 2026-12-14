@@ -56,7 +56,11 @@
   let historyStep = $state(0) // bumped on each change, for the undo and redo buttons
   let selection = $state.raw<Range | null>(null)
   let selectedBeat = $state<number | null>(null)
-  let selectMode = $state(false)
+  // What a touch on the waveform does: move the playhead (beats can't be grabbed by mistake),
+  // edit beats (Follow mode) or select a range.
+  let touch = $state<'playhead' | 'beats' | 'select'>('playhead')
+  // Beats are edited in Follow mode only: in Fixed mode (also after an undo) a touch moves the playhead.
+  const touchNow = $derived(touch === 'beats' && beatMap?.mode !== 'follow' ? 'playhead' : touch)
   let editMessage = $state<string | null>(null)
   // Re-analysis (FR-E3, FR-A6) decodes the file again: it is kept while the song is open.
   let sourceFile = $state.raw<File | null>(null)
@@ -135,6 +139,7 @@
   function chooseMode(mode: TempoMode) {
     edit(mode === 'fixed' ? 'Fixed grid' : 'Follow', (m) => setMode(m, mode))
     selectedBeat = null
+    if (mode === 'fixed' && touch === 'beats') touch = 'playhead'
   }
 
   const engineName = (id: string) =>
@@ -543,10 +548,29 @@
         >
           Redo
         </button>
-        <label class="switch">
-          <input type="checkbox" bind:checked={selectMode} />
-          Select a range
-        </label>
+        <fieldset>
+          <legend>Touch</legend>
+          {#each [['playhead', 'Playhead'], ['beats', 'Edit beats'], ['select', 'Select range']] as const as [value, label] (value)}
+            <label
+              title={value === 'beats' && beatMap.mode !== 'follow'
+                ? 'Beats are edited in Follow mode'
+                : undefined}
+            >
+              <input
+                type="radio"
+                name="touch"
+                {value}
+                checked={touchNow === value}
+                disabled={value === 'beats' && beatMap.mode !== 'follow'}
+                onchange={() => {
+                  touch = value
+                  if (value !== 'beats') selectedBeat = null
+                }}
+              />
+              {label}
+            </label>
+          {/each}
+        </fieldset>
         {#if selection}
           <span class="hint">
             Selected {formatTime(selection[0], 0.1)}–{formatTime(selection[1], 0.1)}
@@ -564,8 +588,8 @@
           sections={beatMap.sections}
           {position}
           {playing}
-          editable={beatMap.mode === 'follow'}
-          {selectMode}
+          editable={touchNow === 'beats'}
+          selectMode={touchNow === 'select'}
           {selection}
           {selectedBeat}
           onseek={(t) => void seek(t)}

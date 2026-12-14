@@ -131,6 +131,7 @@ Carried into M2/M3:
   - The bench caches the model's logits (`bench/results/cache/`) and has `--no-retrack` for the old pipeline and `bench/src/song.ts` for one song.
   - The ×2/3 and ×3/2 tempo chips re-track too, without running the model again: the page keeps the analysis (about 0.6 KB per second of audio) and post-processes it with the chip as the hint, 14–16 ms on desktop (`retrackAtTempo` in `core/analysis/post/hint.ts`). Edited beats, the nudge and the mode stay. Other engines' chips still set a Fixed grid.
   - Pixel check (2026-12-13): the chip takes 45–81 ms on the phone. *Nomad*'s hi-hat intro came out at 112 BPM on the phone (a 5-beat run at 4/3 of the beat set the period); short steady runs more than 20% from the song's period no longer count. GTZAN Acc2 96.1%, beat F 0.890.
+  - From the first hands-on pass (2026-12-14): a touch on the waveform now moves the playhead unless *Edit beats* is chosen (Touch: Playhead, Edit beats, Select range), since on the phone beats lay too close together to tap between. Each section has its own downbeat ◀ ▶ and ×½ ×2, so a shift after a break (*Laid to Rest*, ~2:19) is a split at the playhead and a shift of the new section.
 
 Open: your own hands-on pass, then gate B.
 
