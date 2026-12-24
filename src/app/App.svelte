@@ -16,6 +16,7 @@
   import { clickEvents, playedBeats } from '../core/click/events'
   import type { DecodedSong } from '../core/decode/sink'
   import type { Peaks } from '../core/waveform/peaks'
+  import { beatsExport } from '../core/export/beats-json'
   import { formatTime } from '../core/waveform/view'
   import EditPanel from './editor/EditPanel.svelte'
   import Waveform from './editor/Waveform.svelte'
@@ -360,22 +361,16 @@
   }
 
   /**
-   * The beat map as JSON (FR-X3), with the clicks as played: what the user checked by ear, and
-   * the ground truth for gate B (plan M3).
+   * The beat map as JSON (FR-X3), with the clicks as played, what the analysis found and the
+   * edits since: the ground truth for gate B (plan M3).
    */
   async function exportBeats() {
-    if (!beatMap) return
-    const data = {
-      pulse: 1,
-      title,
-      exportedAt: new Date().toISOString(),
-      beatMap,
-      clicks: played.map(({ t, barPos }) => ({ t: Math.round(t * 1e4) / 1e4, barPos })),
-    }
+    if (!history) return
+    const data = beatsExport(title, history, new Date())
     const blob = new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' })
     try {
       await saveFile(blob, `${title} – beats.json`)
-      exportMessage = `Exported ${played.length} beats as JSON.`
+      exportMessage = `Exported ${data.clicks.length} beats as JSON.`
     } catch (error) {
       exportMessage = `Export failed: ${error instanceof Error ? error.message : String(error)}`
     }

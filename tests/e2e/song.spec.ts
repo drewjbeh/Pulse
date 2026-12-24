@@ -105,11 +105,17 @@ test('edits the beat map with undo and redo, and exports it as JSON', async ({ p
   const data = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
     beatMap: { offsetMs: number; sections: { meter: { num: number } }[] }
     clicks: { t: number; barPos: number }[]
+    analysis: { beatMap: { offsetMs: number; sections: { meter: { num: number } }[] } }
+    edits: string[]
   }
   expect(data.beatMap.offsetMs).toBe(10)
   expect(data.beatMap.sections[0]!.meter.num).toBe(3)
   expect(data.clicks.length).toBeGreaterThan(40)
   expect(new Set(data.clicks.map((c) => c.barPos))).toEqual(new Set([1, 2, 3]))
+  // What the analysis found, and the edits since (the undone ×2 left out).
+  expect(data.analysis.beatMap.offsetMs).toBe(0)
+  expect(data.analysis.beatMap.sections[0]!.meter.num).toBe(4)
+  expect(data.edits).toEqual(['Meter 3/4', 'Nudge 10 ms'])
 
   expect(errors).toEqual([])
 })

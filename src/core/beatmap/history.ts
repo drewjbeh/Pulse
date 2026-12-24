@@ -7,12 +7,18 @@ import type { BeatMap } from './types'
 export class EditHistory {
   private past: { map: BeatMap; label: string }[] = []
   private future: { map: BeatMap; label: string }[] = []
+  /** Labels of the steps past the limit: still part of the map, but no longer undoable. */
+  private readonly dropped: string[] = []
+  /** The map before any edit: what the analysis found. */
+  readonly original: BeatMap
 
   constructor(
     private present: BeatMap,
     /** FR-E7 asks for at least 100 steps. */
     readonly limit = 200,
-  ) {}
+  ) {
+    this.original = present
+  }
 
   get current(): BeatMap {
     return this.present
@@ -23,10 +29,15 @@ export class EditHistory {
     const next = command(this.present)
     if (next === this.present) return next
     this.past.push({ map: this.present, label })
-    if (this.past.length > this.limit) this.past.shift()
+    if (this.past.length > this.limit) this.dropped.push(this.past.shift()!.label)
     this.future = []
     this.present = next
     return next
+  }
+
+  /** The labels of all steps from `original` to `current`, oldest first; undone steps are out. */
+  get steps(): string[] {
+    return [...this.dropped, ...this.past.map((step) => step.label)]
   }
 
   get canUndo(): boolean {

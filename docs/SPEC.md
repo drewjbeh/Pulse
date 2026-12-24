@@ -368,7 +368,7 @@ Mobile-first layout, dark theme, large touch targets for use at the drum kit.
 ### 9.1 Metrics and data
 - **Metrics:** beat F-measure (±70 ms), CMLt/AMLt; tempo Acc1 (±4%) and Acc2 (octave errors allowed); downbeat F-measure. Use `mir_eval` definitions.
 - **Public data:** Ballroom, GTZAN-Rhythm, Hainsworth and SMC (SMC is deliberately hard: expressive, classical, rubato). Used locally only.
-- **Personal set:** ~40 songs you actually play. Ground truth comes from correcting Pulse's output in the editor and exporting it as JSON, so the editor doubles as the annotation tool. The audio stays local in `bench/personal/`, which is gitignored and never committed.
+- **Personal set:** ~40 songs you actually play. Ground truth comes from correcting Pulse's output in the editor and exporting it as JSON, so the editor doubles as the annotation tool. The export also holds what the analysis found and the list of edits since, for the usability criterion (§9.2). The audio stays local in `bench/personal/`, which is gitignored and never committed.
   - **Target mix:**
 
     | Slice | Share | Why |

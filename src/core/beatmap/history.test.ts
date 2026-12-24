@@ -22,6 +22,18 @@ describe('EditHistory', () => {
     expect(history.canRedo).toBe(false)
   })
 
+  it('keeps the original map and lists the steps made since, without undone ones', () => {
+    const history = new EditHistory(start)
+    history.apply('a', (m) => nudge(m, 1))
+    history.apply('b', (m) => nudge(m, 1))
+    expect(history.steps).toEqual(['a', 'b'])
+    history.undo()
+    expect(history.steps).toEqual(['a'])
+    history.redo()
+    expect(history.steps).toEqual(['a', 'b'])
+    expect(history.original).toBe(start)
+  })
+
   it('a new edit drops the redo steps', () => {
     const history = new EditHistory(start)
     history.apply('a', (m) => nudge(m, 1))
@@ -47,6 +59,7 @@ describe('EditHistory', () => {
     }
     expect(undone).toBe(150)
     expect(history.current.offsetMs).toBe(10)
+    expect(history.steps).toHaveLength(10) // dropped steps can't be undone, but still count
     expect(new EditHistory(start).limit).toBeGreaterThanOrEqual(100)
   })
 })
