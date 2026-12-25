@@ -1,6 +1,6 @@
 import { rm, writeFile } from 'node:fs/promises'
 import { expect, test as base, type Page } from '@playwright/test'
-import { grooveWav, openGroove } from './helpers'
+import { exportChoice, grooveWav, openGroove, show } from './helpers'
 
 /** Saved songs (SPEC §4.7) in the production build: IndexedDB for the records, OPFS for the audio. */
 
@@ -21,9 +21,15 @@ const test = base.extend({
 
 const saved = (page: Page) => page.getByText('Saved on this device')
 const readout = (page: Page) => page.locator('.readout')
-const tempo = async (page: Page) =>
-  Number((await readout(page).textContent())!.match(/([\d.]+) BPM/)![1])
+/** The song's own tempo, at any practice speed. */
+const tempo = async (page: Page) => {
+  const text = (await readout(page).textContent())!
+  return Number((/% of ([\d.]+) BPM/.exec(text) ?? /([\d.]+) BPM/.exec(text))![1])
+}
 const songs = (page: Page) => page.getByRole('region', { name: 'Your songs' }).getByRole('listitem')
+/** The button that brings up Rename and Delete. */
+const options = (page: Page, title = 'groove') =>
+  page.getByRole('button', { name: `Options for ${title}` })
 const openSaved = (page: Page, title = 'groove') =>
   page.getByRole('button', { name: new RegExp(`^${title} .*BPM`) }).click()
 
@@ -88,6 +94,7 @@ async function exported(page: Page) {
   await page.evaluate(() => {
     ;(window as Window & { showSaveFilePicker?: unknown }).showSaveFilePicker = undefined
   })
+  await show(page, 'Export')
   const [download] = await Promise.all([
     page.waitForEvent('download'),
     page.getByRole('button', { name: 'Export beats (JSON)' }).click(),
@@ -110,34 +117,42 @@ test('a song comes back after a reload, with its edits, settings and audio', asy
   await expect(saved(page)).toBeVisible()
   await expect.poll(async () => Object.values(await audioCopies(page))).toEqual([buffer.length])
   const before = await tempo(page)
+  await show(page, 'Edit', 'Tempo')
   await page.getByRole('button', { name: '×2', exact: true }).click()
-  await page.getByRole('combobox', { name: 'Subdivision' }).selectOption('3')
+  await show(page, 'Sound')
+  await page.getByRole('radio', { name: 'Triplets' }).check()
+  await show(page, 'Practice')
   await page.getByRole('button', { name: '5% slower' }).click()
   await page.getByRole('combobox', { name: 'Count-in' }).selectOption('2')
   await page.getByRole('button', { name: 'Loop', exact: true }).click()
   await page.getByRole('button', { name: 'Loop', exact: true }).click() // off, but remembered
-  await page.getByRole('combobox', { name: 'Format' }).selectOption('mp3')
+  await show(page, 'Export')
+  await exportChoice(page, 'MP3').check()
   await page.getByRole('combobox', { name: 'Quality' }).selectOption('192')
-  await page.getByRole('combobox', { name: 'Range' }).selectOption('loop')
+  await exportChoice(page, /^Loop/).check()
   await page.getByRole('checkbox', { name: 'At 95% speed' }).uncheck()
+  await show(page, 'Edit', 'Tempo')
   await page.getByRole('button', { name: '+10 ms' }).click()
   await page.reload() // at once: the last edits are saved as the page closes
 
   await expect(songs(page)).toHaveCount(1)
-  await expect(songs(page)).toContainText(/25\d\.\d BPM\s+·\s+4\/4/)
+  await expect(songs(page)).toContainText(/25\d(\.\d)? BPM\s*4\/4/)
   await openSaved(page)
   await expect(saved(page)).toBeVisible({ timeout: 30_000 })
   expect(await tempo(page)).toBeCloseTo(before * 2, 0)
-  await expect(page.getByRole('combobox', { name: 'Subdivision' })).toHaveValue('3')
-  await expect(page.getByText('Offset +10 ms')).toBeVisible()
+  await expect(page.locator('canvas')).toBeVisible()
   await expect(page.locator('.speed output')).toHaveText('95%')
   await expect(page.getByRole('combobox', { name: 'Count-in' })).toHaveValue('2')
   await expect(page.getByText(/^\s*Loop off: \S+\s+\(4 bars\)/)).toBeVisible()
-  await expect(page.getByRole('combobox', { name: 'Format' })).toHaveValue('mp3')
+  await show(page, 'Sound')
+  await expect(page.getByRole('radio', { name: 'Triplets' })).toBeChecked()
+  await show(page, 'Export')
+  await expect(exportChoice(page, 'MP3')).toBeChecked()
   await expect(page.getByRole('combobox', { name: 'Quality' })).toHaveValue('192')
-  await expect(page.getByRole('combobox', { name: 'Range' })).toHaveValue('loop')
+  await expect(exportChoice(page, /^Loop/)).toBeChecked()
   await expect(page.getByRole('checkbox', { name: 'At 95% speed' })).not.toBeChecked()
-  await expect(page.locator('canvas')).toBeVisible()
+  await show(page, 'Edit', 'Tempo')
+  await expect(page.getByText('Offset +10 ms')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled()
 
   // The edits from before the reload and the analysis are still in the export.
@@ -148,6 +163,7 @@ test('a song comes back after a reload, with its edits, settings and audio', asy
   expect(data.analysis.beatMap.globalBpm).toBeCloseTo(before, 1)
 
   // It plays from Pulse's copy.
+  await show(page, 'Practice')
   await page.getByRole('button', { name: 'Play', exact: true }).click()
   await expect(
     page.getByLabel('Playhead', { exact: true }).and(page.locator('.time')),
@@ -159,6 +175,7 @@ test('opening a known file continues its session instead of adding another', asy
   await page.goto('/')
   await openGroove(page)
   await expect(saved(page)).toBeVisible()
+  await show(page, 'Edit', 'Bars')
   await page.getByRole('combobox', { name: 'Meter', exact: true }).selectOption('3/4')
   await page.getByRole('button', { name: 'All songs' }).click()
   await expect(songs(page)).toHaveCount(1)
@@ -176,6 +193,7 @@ test('songs can be renamed and deleted', async ({ page }) => {
   await expect.poll(async () => Object.values(await audioCopies(page))).toEqual([buffer.length])
   const id = Object.keys(await audioCopies(page))[0]!
   await page.getByRole('button', { name: 'All songs' }).click()
+  await options(page).click()
   await page.getByRole('button', { name: 'Rename groove' }).click()
   await page.getByRole('textbox', { name: 'New name for groove' }).fill('Warm-up')
   await page.keyboard.press('Enter')
@@ -187,6 +205,7 @@ test('songs can be renamed and deleted', async ({ page }) => {
   expect([data.title, data.fileName]).toEqual(['Warm-up', 'groove.wav'])
 
   await page.getByRole('button', { name: 'All songs' }).click()
+  await options(page, 'Warm-up').click()
   await page.getByRole('button', { name: 'Delete Warm-up' }).click()
   await page.getByRole('button', { name: 'Keep' }).click()
   await expect(songs(page)).toHaveCount(1)
@@ -195,7 +214,7 @@ test('songs can be renamed and deleted', async ({ page }) => {
   await expect(songs(page)).toHaveCount(0)
   expect(await audioCopyExists(page, id)).toBe(false)
   await page.reload()
-  await expect(page.getByText('Or drop a file here')).toBeVisible()
+  await expect(page.getByText('Pulse finds the beat in a song')).toBeVisible()
   await expect(songs(page)).toHaveCount(0)
 })
 
@@ -203,6 +222,7 @@ test('without its audio copy a song asks for the file, and keeps the edits', asy
   await page.goto('/')
   const { buffer } = await openGroove(page)
   await expect.poll(async () => Object.values(await audioCopies(page))).toEqual([buffer.length])
+  await show(page, 'Edit', 'Bars')
   await page.getByRole('combobox', { name: 'Meter', exact: true }).selectOption('3/4')
   await page.getByRole('button', { name: 'All songs' }).click()
   await expect(songs(page)).toHaveCount(1)
@@ -211,7 +231,8 @@ test('without its audio copy a song asks for the file, and keeps the edits', asy
   await expect(
     page.getByText('Open the file “groove.wav” again: your edits are kept'),
   ).toBeVisible()
-  await expect(page.getByRole('heading', { name: 'Your songs' })).toBeFocused()
+  // On the heading, or still on the song where the list stays.
+  await expect(page.getByRole('region', { name: 'Your songs' }).locator(':focus')).toHaveCount(1)
   await openGroove(page)
   await expect(readout(page)).toContainText('3/4')
   await expect.poll(async () => Object.values(await audioCopies(page))).toEqual([buffer.length])
@@ -238,6 +259,7 @@ test('where the audio cannot be kept, the edits still are', async ({ page }) => 
   await page.goto('/')
   await openGroove(page)
   await expect(page.getByText('saved, but not the audio: not enough storage. To')).toBeVisible()
+  await show(page, 'Edit', 'Bars')
   await page.getByRole('combobox', { name: 'Meter', exact: true }).selectOption('3/4')
   await page.getByRole('button', { name: 'All songs' }).click()
   await expect(songs(page)).toContainText('audio not saved: open the file again')
@@ -259,6 +281,7 @@ test('where songs cannot be saved, Pulse says so and still works', async ({ page
   await openGroove(page)
   await expect(page.getByText("Your edits aren't being saved: storage is turned off")).toBeVisible()
   const before = await tempo(page)
+  await show(page, 'Edit', 'Tempo')
   await page.getByRole('button', { name: '×2', exact: true }).click()
   await expect.poll(() => tempo(page)).toBeCloseTo(before * 2, 0)
 })
@@ -287,6 +310,7 @@ test('a song whose edits cannot be saved stays open, and is saved once they can'
   await expect(saved(page)).toBeVisible()
   await audioKept(page) // or the failure is about that
   await failSaves(page, true)
+  await show(page, 'Edit', 'Bars')
   await page.getByRole('combobox', { name: 'Meter', exact: true }).selectOption('3/4')
   await page.getByRole('button', { name: 'All songs' }).press('Enter') // Safari focuses no clicked button
   await expect(page.getByRole('alert')).toContainText("aren't being saved: not enough storage")
@@ -314,6 +338,7 @@ test('a song can be left without saving when the user says so', async ({ page })
   await expect(saved(page)).toBeVisible()
   await audioKept(page) // or the failure is about that
   await failSaves(page, true)
+  await show(page, 'Edit', 'Bars')
   await page.getByRole('combobox', { name: 'Meter', exact: true }).selectOption('3/4')
   await page.getByRole('button', { name: 'All songs' }).click()
   await page.getByRole('button', { name: 'Leave without saving' }).click()
@@ -328,6 +353,7 @@ test('a song whose first save fails is saved by a later one', async ({ page }) =
   await page.goto('/')
   await openGroove(page)
   await expect(page.getByRole('alert')).toContainText('not enough storage')
+  await show(page, 'Edit', 'Bars')
   await page.getByRole('combobox', { name: 'Meter', exact: true }).selectOption('3/4')
   await failSaves(page, false)
   await expect(saved(page)).toBeVisible({ timeout: 10_000 })
@@ -339,6 +365,7 @@ test('edits come back even if the analysis record is lost', async ({ page }) => 
   await page.goto('/')
   await openGroove(page)
   await expect(saved(page)).toBeVisible()
+  await show(page, 'Edit', 'Bars')
   await page.getByRole('combobox', { name: 'Meter', exact: true }).selectOption('3/4')
   await page.getByRole('button', { name: 'All songs' }).click()
   await expect(songs(page)).toHaveCount(1)
@@ -365,6 +392,7 @@ test('a song open in another tab cannot be renamed or deleted', async ({ page, c
   await expect(saved(page)).toBeVisible()
   const other = await context.newPage()
   await other.goto('/')
+  await options(other).click()
   await other.getByRole('button', { name: 'Rename groove' }).click()
   await other.getByRole('textbox', { name: 'New name for groove' }).fill('New name')
   await other.keyboard.press('Enter')
@@ -408,6 +436,10 @@ test('volumes are saved with their song, and a new song starts from the defaults
   await page.getByRole('button', { name: 'All songs' }).click()
 
   await openSaved(page)
+  // The song has the keyboard now, not its row in the list: Space plays.
+  await expect(page.locator('#song-title')).toBeFocused({ timeout: 30_000 })
+  await page.keyboard.press('Space')
+  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible()
   await expect(music).toHaveValue('-10')
   await expect(click).toHaveValue('4')
   await openGroove(page, grooveWav(100)) // straight from the other song
@@ -422,6 +454,9 @@ test('the song list works by keyboard, and a held key cannot delete a song', asy
   await expect(saved(page)).toBeVisible()
   await page.getByRole('button', { name: 'All songs' }).click()
   await expect(page.getByRole('heading', { name: 'Your songs' })).toBeFocused()
+  await options(page).focus()
+  await page.keyboard.press('Enter')
+  await expect(options(page)).toHaveAttribute('aria-expanded', 'true')
   await page.getByRole('button', { name: 'Rename groove' }).focus()
   await page.keyboard.press('Enter')
   await page.keyboard.press('Escape')
@@ -431,6 +466,9 @@ test('the song list works by keyboard, and a held key cannot delete a song', asy
   await expect(page.getByRole('button', { name: 'Keep' })).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(page.getByRole('button', { name: 'Delete groove' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(options(page)).toBeFocused()
+  await expect(page.getByRole('button', { name: 'Delete groove' })).toHaveCount(0)
   await expect(songs(page)).toHaveCount(1)
 })
 
@@ -438,11 +476,13 @@ test('leaving a song stops its re-analysis', async ({ page }) => {
   await page.goto('/')
   await openGroove(page)
   await expect(saved(page)).toBeVisible()
+  await show(page, 'Edit', 'Analysis')
   await page.getByRole('button', { name: 'Re-analyze', exact: true }).click()
   await page.getByRole('button', { name: 'All songs' }).click()
   await openSaved(page)
   await expect(saved(page)).toBeVisible({ timeout: 30_000 })
   await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeEnabled()
+  await show(page, 'Edit', 'Analysis')
   await expect(page.getByRole('button', { name: 'Re-analyze', exact: true })).toBeEnabled()
   await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled()
 })
@@ -466,6 +506,7 @@ test('a lost database connection is opened again', async ({ page }) => {
   await openGroove(page)
   await expect(saved(page)).toBeVisible()
   await lose()
+  await show(page, 'Edit', 'Bars')
   await page.getByRole('combobox', { name: 'Meter', exact: true }).selectOption('3/4')
   await page.getByRole('button', { name: 'All songs' }).click()
   await expect(songs(page)).toContainText('3/4')
@@ -493,7 +534,7 @@ test('edits made just before the page closes are kept', async ({ page, context }
   const next = await context.newPage()
   await page.close()
   await next.goto('/')
-  await expect(songs(next)).toContainText(/25\d\.\d BPM/)
+  await expect(songs(next)).toContainText(/25\d(\.\d)? BPM/)
   expect(await drafts(next)).toEqual([]) // in the database now
   await openSaved(next)
   await expect(readout(next)).toContainText(/25\d\.\d BPM/, { timeout: 30_000 })
@@ -555,6 +596,7 @@ test('a song is analyzed again after its file was deleted', async ({ page }, tes
   await expect(saved(page)).toBeVisible({ timeout: 60_000 })
   await audioKept(page)
   await rm(path)
+  await show(page, 'Edit', 'Analysis')
   // Pulse turns to its copy a moment after that: a first click may still come too early.
   await expect(async () => {
     await page.getByRole('button', { name: 'Re-analyze', exact: true }).click()
@@ -596,8 +638,36 @@ test("Android's Back closes the open song, and leaves the app from the home scre
   await page.goto('/')
   await openGroove(page)
   await expect(saved(page)).toBeVisible()
+  await show(page, 'Edit', 'Bars')
   await page.getByRole('combobox', { name: 'Meter', exact: true }).selectOption('3/4')
+  await show(page, 'Practice')
   expect(await back()).toBe(true)
   await expect(songs(page)).toContainText('3/4')
   expect(await back()).toBe(false)
+})
+
+test('on a computer the songs stay beside the open one', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'A phone shows one of them at a time')
+  await page.goto('/')
+  await openGroove(page)
+  await expect(saved(page)).toBeVisible()
+  const row = songs(page).getByRole('button').first()
+  await expect(songs(page)).toHaveCount(1)
+  await expect(row).toHaveAttribute('aria-current', 'true')
+  // As it is now, before that is saved.
+  await page.getByRole('combobox', { name: 'Meter', exact: true }).selectOption('3/4')
+  await expect(songs(page)).toContainText('3/4')
+  await expect(page.getByRole('button', { name: /^Options for/ })).toHaveCount(0)
+  await row.click() // it is open already
+  await expect(page.locator('#song-title')).toBeVisible()
+
+  await openGroove(page, grooveWav(100))
+  await expect(page.locator('.readout')).toContainText(/(99|100)\.\d BPM/)
+  await expect(songs(page)).toHaveCount(2)
+  await songs(page)
+    .getByRole('button', { name: /^groove 126(\.\d)? BPM/ })
+    .click()
+  await expect(page.locator('.readout')).toContainText(/12[56]\.\d BPM/, { timeout: 30_000 })
+  await expect(page.locator('.readout')).toContainText('3/4')
+  await expect(page.getByRole('button', { name: 'Options for groove' })).toHaveCount(1)
 })

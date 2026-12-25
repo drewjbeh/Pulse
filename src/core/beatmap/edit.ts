@@ -209,7 +209,8 @@ function shiftIn({ map: split, sections: affected }: Scope, delta: 1 | -1): Beat
     if (!affected.includes(index) || !meter || beat.barPos === null) return beat
     return { ...beat, barPos: ((((beat.barPos - 1 - delta) % meter) + meter) % meter) + 1 }
   })
-  return { ...split, beats }
+  // Where the song's bars begin is the user's word now, no longer a guess (FR-C5).
+  return { ...split, beats, ...(affected.includes(0) && { phaseConfidence: 1 }) }
 }
 
 /** Sets the meter (null: beats only, FR-A7) of one section or all (FR-E3, FR-E5). */

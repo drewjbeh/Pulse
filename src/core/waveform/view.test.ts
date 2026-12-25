@@ -86,5 +86,7 @@ describe('labels', () => {
     expect(formatTime(5)).toBe('0:05')
     expect(formatTime(5.25, 0.25)).toBe('0:05.25')
     expect(formatTime(65.5, 0.5)).toBe('1:05.5')
+    expect(formatTime(59.7)).toBe('1:00')
+    expect(formatTime(119.996, 0.1)).toBe('2:00.00')
   })
 })

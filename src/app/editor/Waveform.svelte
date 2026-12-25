@@ -25,10 +25,10 @@
    * The editor's waveform (SPEC FR-E1, FR-E4): Canvas drawing of the peaks, beat markers with
    * downbeats emphasized, a bar ruler, sections, the selection and the playhead.
    *
-   * Pointer: drag to scroll, pinch (or Ctrl + wheel) to zoom, tap to move the playhead. With
-   * `editable`: drag a marker to move that beat, double-tap to add one. With `selectMode`: drag
-   * to select a range. Keyboard: ← → move the selected beat (Shift: 10 ms), Delete removes it,
-   * + and − zoom.
+   * Pointer: drag to scroll, pinch (or Ctrl + wheel) to zoom, tap to move the playhead, drag the
+   * loop's ends to change it. With `editable`: drag a marker to move that beat, double-tap to add
+   * one. With `selectMode`: drag to select a range. Keyboard: ← → move the selected beat (Shift:
+   * 10 ms), Delete removes it, + and − zoom.
    */
   interface Props {
     peaks: Peaks
@@ -51,6 +51,8 @@
     onaddbeat: (t: number) => void
     ondeletebeat: (index: number) => void
     onselect: (range: Range | null) => void
+    /** The loop's end was dragged; not snapped. */
+    onloop: (region: LoopRegion) => void
   }
 
   const {
@@ -72,20 +74,28 @@
     onaddbeat,
     ondeletebeat,
     onselect,
+    onloop,
   }: Props = $props()
 
-  const HEIGHT = 180
-  const RULER = 20
+  /** Bar numbers, and below them the loop's bar with its handles. */
+  const RULER = 28
   const TIMES = 16
   /** Pointer distance that still counts as a tap, and the reach for grabbing a marker. */
   const TAP_PX = 5
   const HIT_PX = 12
+  const HANDLE_PX = 22
 
   let canvas = $state<HTMLCanvasElement>()
   let width = $state(0)
+  let height = $state(0)
   let view = $state.raw<View>({ start: 0, secPerPx: 0.01 })
   let drag = $state.raw<{ index: number; t: number } | null>(null)
   let selecting = $state.raw<Range | null>(null)
+  let looping = $state.raw<LoopRegion | null>(null)
+  /** A finger or the mouse is on it: the view stays where it is held. */
+  let touching = $state(false)
+  /** A loop set while the waveform was hidden. */
+  let unseen: LoopRegion | null = null
 
   const times = $derived(beats.map((beat) => beat.t))
   const bars = $derived(barNumbers(beats))
@@ -103,11 +113,13 @@
         duration,
         width,
       )
+    if (unseen) untrack(() => reveal(unseen!))
+    unseen = null
   })
 
   // Keep the playhead on screen while playing.
   $effect(() => {
-    if (!playing || width === 0) return
+    if (!playing || touching || width === 0) return
     const current = untrack(() => view)
     const next = follow(current, position, duration, width)
     if (next !== current) view = next
@@ -117,6 +129,8 @@
     if (!canvas) return
     const observer = new ResizeObserver(([entry]) => {
       width = Math.floor(entry!.contentRect.width)
+      if (width === 0) letGo()
+      height = Math.floor(entry!.contentRect.height)
     })
     observer.observe(canvas)
     return () => observer.disconnect()
@@ -134,14 +148,27 @@
     setView(fitView(duration, width))
   }
 
+  /** Zooms to a region too small to grab its ends, and scrolls to one that is out of sight. */
+  export function reveal({ start, end }: LoopRegion) {
+    if (width === 0) {
+      unseen = { start, end }
+      return
+    }
+    const [from, to] = [xAt(view, start), xAt(view, end)]
+    const small = to - from < 4 * HANDLE_PX
+    if (!small && from < width - HANDLE_PX && to > HANDLE_PX) return
+    const secPerPx = small ? (end - start) / (0.6 * width) : view.secPerPx
+    setView({ start: (start + end) / 2 - (secPerPx * width) / 2, secPerPx })
+  }
+
   // ── Drawing ────────────────────────────────────────────────────────────────────────────────
 
   function colors(element: HTMLElement) {
     const style = getComputedStyle(element)
     const get = (name: string) => style.getPropertyValue(name).trim()
     return {
-      bg: get('--bg'),
-      wave: get('--text-muted'),
+      bg: get('--well'),
+      wave: get('--wave'),
       text: get('--text'),
       muted: get('--text-muted'),
       accent: get('--accent'),
@@ -149,9 +176,9 @@
   }
 
   $effect(() => {
-    if (!canvas || width === 0) return
+    if (!canvas || width === 0 || height === 0) return
     const ratio = window.devicePixelRatio || 1
-    const pixels = [Math.round(width * ratio), Math.round(HEIGHT * ratio)] as const
+    const pixels = [Math.round(width * ratio), Math.round(height * ratio)] as const
     if (canvas.width !== pixels[0]) canvas.width = pixels[0]
     if (canvas.height !== pixels[1]) canvas.height = pixels[1]
     const context = canvas.getContext('2d')
@@ -162,13 +189,23 @@
 
   function draw(g: CanvasRenderingContext2D, c: ReturnType<typeof colors>) {
     const top = RULER
-    const bottom = HEIGHT - TIMES
+    const bottom = height - TIMES
     const middle = (top + bottom) / 2
     const half = (bottom - top) / 2 - 2
     const end = timeAt(view, width)
-    g.clearRect(0, 0, width, HEIGHT)
+    const region = looping ?? loop
+    const [loopFrom, loopTo] = region ? [xAt(view, region.start), xAt(view, region.end)] : [0, 0]
+    const looped = region !== null && (loopOn || looping !== null)
     g.fillStyle = c.bg
-    g.fillRect(0, 0, width, HEIGHT)
+    g.fillRect(0, 0, width, height)
+
+    // The loop's background.
+    if (looped) {
+      g.fillStyle = c.accent
+      g.globalAlpha = 0.14
+      g.fillRect(loopFrom, top, loopTo - loopFrom, bottom - top)
+      g.globalAlpha = 1
+    }
 
     // Selection (or the one being dragged out).
     const range = selecting ?? selection
@@ -181,25 +218,25 @@
 
     // Peaks.
     const columns = peakColumns(peaks, view.start, view.secPerPx, width)
-    g.fillStyle = c.wave
-    g.globalAlpha = 0.4
+    // Brightest in the loop, darkest around it.
     for (let x = 0; x < width; x++) {
+      const bright = x >= loopFrom && x < loopTo
+      g.fillStyle = !looped ? c.muted : bright ? c.text : c.wave
       const min = columns[2 * x]!
       const max = columns[2 * x + 1]!
       const y0 = middle - max * half
       g.fillRect(x, y0, 1, Math.max(1, middle - min * half - y0))
     }
-    g.globalAlpha = 1
 
     // Time labels along the bottom.
     const step = tickStep(view.secPerPx)
-    g.font = '11px system-ui, sans-serif'
+    g.font = '12px Barlow, system-ui, sans-serif'
     g.textBaseline = 'bottom'
     g.fillStyle = c.muted
     for (let t = Math.ceil(view.start / step) * step; t <= end; t += step) {
       const x = Math.round(xAt(view, t)) + 0.5
       g.fillRect(x, bottom, 1, 4)
-      g.fillText(formatTime(t, step), x + 3, HEIGHT)
+      g.fillText(formatTime(t, step), x + 3, height)
     }
 
     // Section starts; a label that would run into the previous one is left out.
@@ -256,11 +293,11 @@
         if ((bar - 1) % labelStep === 0) {
           g.fillStyle = c.text
           g.textBaseline = 'middle'
-          g.fillText(String(bar), x + 3, RULER / 2)
+          g.fillText(String(bar), x + 3, 8)
         }
       } else if (!dense) {
         g.fillStyle = c.text
-        g.globalAlpha = 0.8
+        g.globalAlpha = 0.35
         g.fillRect(x, top, 1, bottom - top)
         g.globalAlpha = 1
       }
@@ -274,27 +311,23 @@
       }
     }
 
-    // The loop: a bar along the ruler with its ends marked; while it is on, the rest is dimmed.
-    if (loop) {
-      const from = xAt(view, loop.start)
-      const to = xAt(view, loop.end)
-      if (loopOn) {
-        g.fillStyle = c.bg
-        g.globalAlpha = 0.6
-        g.fillRect(0, top, Math.max(0, from), bottom - top)
-        g.fillRect(to, top, Math.max(0, width - to), bottom - top)
-        g.globalAlpha = 1
+    // The loop: a bar under the ruler, with a handle to drag at each end.
+    if (region) {
+      g.fillStyle = looped ? c.accent : c.muted
+      g.fillRect(loopFrom, top - 9, loopTo - loopFrom, 5)
+      for (const x of [loopFrom, loopTo]) {
+        g.fillRect(x - 1, top - 7, 2, bottom - top + 7)
+        g.beginPath()
+        g.arc(x, top - 6.5, 8, 0, Math.PI * 2)
+        g.fill()
       }
-      g.fillStyle = loopOn ? c.accent : c.muted
-      g.fillRect(from, top - 4, to - from, 4)
-      for (const x of [from, to - 2]) g.fillRect(x, top - 4, 2, bottom - top + 4)
     }
 
     // Playhead.
     const px = Math.round(xAt(view, position)) + 0.5
     if (px >= 0 && px <= width) {
       g.fillStyle = c.text
-      g.fillRect(px - 0.5, 0, 2, HEIGHT)
+      g.fillRect(px - 0.5, 0, 2, height)
     }
   }
 
@@ -304,6 +337,8 @@
     | { kind: 'pan'; x0: number; view0: View; moved: boolean }
     | { kind: 'beat'; index: number; x0: number; moved: boolean }
     | { kind: 'select'; x0: number; t0: number }
+    // `off`: how far beside the end it was grabbed.
+    | { kind: 'loop'; edge: 'start' | 'end'; x0: number; off: number; moved: boolean }
     | { kind: 'pinch'; distance0: number; middle0: number; view0: View }
 
   // Pointer x positions: read by the handlers only, never drawn, so not reactive.
@@ -325,17 +360,40 @@
     }
     drag = null
     selecting = null
+    looping = null
+  }
+
+  /** Ends any gesture: a hidden element hears no more of it. */
+  function letGo() {
+    pointers.clear()
+    gesture = null
+    drag = null
+    selecting = null
+    looping = null
+    touching = false
+  }
+
+  /** The loop's end whose handle is here. */
+  function handleAt(x: number, y: number): 'start' | 'end' | null {
+    if (!loop || y > RULER + HANDLE_PX / 2) return null
+    const [from, to] = [xAt(view, loop.start), xAt(view, loop.end)].map((at) => Math.abs(at - x))
+    if (Math.min(from!, to!) > HANDLE_PX) return null
+    return from! < to! ? 'start' : 'end'
   }
 
   function pointerdown(event: PointerEvent) {
     canvas!.setPointerCapture(event.pointerId)
     const x = localX(event)
     pointers.set(event.pointerId, x)
+    touching = true
     if (pointers.size === 2) return startPinch()
     if (pointers.size > 2) return
     const t = timeAt(view, x)
-    const hit = editable ? nearestBeat(times, t, HIT_PX * view.secPerPx) : -1
-    if (hit >= 0) {
+    const edge = handleAt(x, event.clientY - canvas!.getBoundingClientRect().top)
+    const hit = editable && !edge ? nearestBeat(times, t, HIT_PX * view.secPerPx) : -1
+    if (edge && loop) {
+      gesture = { kind: 'loop', edge, x0: x, off: xAt(view, loop[edge]) - x, moved: false }
+    } else if (hit >= 0) {
       gesture = { kind: 'beat', index: hit, x0: x, moved: false }
       onselectbeat(hit)
     } else if (selectMode) {
@@ -361,6 +419,13 @@
     } else if (gesture.kind === 'beat') {
       if (Math.abs(x - gesture.x0) > TAP_PX) gesture.moved = true
       if (gesture.moved) drag = { index: gesture.index, t: timeAt(view, x) }
+    } else if (gesture.kind === 'loop') {
+      if (Math.abs(x - gesture.x0) > TAP_PX) gesture.moved = true
+      if (gesture.moved && loop) {
+        const t = Math.max(0, Math.min(duration, timeAt(view, x + gesture.off)))
+        const other = gesture.edge === 'start' ? loop.end : loop.start
+        looping = { start: Math.min(t, other), end: Math.max(t, other) }
+      }
     } else if (gesture.kind === 'select') {
       const t = timeAt(view, x)
       selecting = [
@@ -375,6 +440,7 @@
 
   function pointerup(event: PointerEvent) {
     if (!pointers.delete(event.pointerId)) return
+    touching = pointers.size > 0
     const x = localX(event)
     const current = gesture
     if (current?.kind === 'pinch') {
@@ -387,6 +453,7 @@
     if (event.type === 'pointercancel') {
       drag = null
       selecting = null
+      looping = null
       return
     }
     if (current?.kind === 'beat' && current.moved && drag) {
@@ -394,11 +461,14 @@
     } else if (current?.kind === 'select') {
       if (Math.abs(x - current.x0) > TAP_PX && selecting) onselect(selecting)
       else tap(x)
-    } else if (current?.kind === 'pan' && !current.moved) {
+    } else if (current?.kind === 'loop' && current.moved && looping) {
+      onloop(looping)
+    } else if ((current?.kind === 'pan' || current?.kind === 'loop') && !current.moved) {
       tap(x)
     }
     drag = null
     selecting = null
+    looping = null
   }
 
   function tap(x: number) {
@@ -452,32 +522,31 @@
 <div class="waveform">
   <canvas
     bind:this={canvas}
-    style:height="{HEIGHT}px"
     class:select={selectMode}
     tabindex="0"
-    aria-label="Waveform with beat markers. Drag to scroll, pinch or Ctrl and wheel to zoom, tap to move the playhead."
+    aria-label="Waveform with beat markers. Drag to scroll, pinch or Ctrl and wheel to zoom, tap to move the playhead, drag the loop's ends to change it."
     onpointerdown={pointerdown}
     onpointermove={pointermove}
     onpointerup={pointerup}
     onpointercancel={pointerup}
     onkeydown={keydown}
   ></canvas>
-  <div class="zoom">
-    <button type="button" class="ghost" onclick={() => zoom(0.5)} aria-label="Zoom out">−</button>
-    <button type="button" class="ghost" onclick={() => zoom(2)} aria-label="Zoom in">+</button>
-    <button type="button" class="ghost" onclick={fit}>Whole song</button>
-  </div>
 </div>
 
 <style>
+  /* As tall as the place it is put in; the canvas must not be what gives that its height. */
   .waveform {
-    margin: 1rem 0 0.5rem;
+    position: relative;
+    height: 100%;
   }
 
   canvas {
+    position: absolute;
+    inset: 0;
     display: block;
     width: 100%;
-    border-radius: 0.5rem;
+    height: 100%;
+    background: var(--well);
     touch-action: none;
     cursor: grab;
   }
@@ -487,23 +556,6 @@
   }
 
   canvas:focus-visible {
-    outline: 2px solid var(--text);
-    outline-offset: 2px;
-  }
-
-  .zoom {
-    display: flex;
-    gap: 0.5rem;
-    justify-content: flex-end;
-    margin-top: 0.4rem;
-  }
-
-  .ghost {
-    min-width: 2.5rem;
-    min-height: 2.25rem;
-    padding: 0 0.75rem;
-    background: transparent;
-    color: var(--text);
-    border: 1px solid var(--text-muted);
+    outline-offset: -2px;
   }
 </style>

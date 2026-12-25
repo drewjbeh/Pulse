@@ -44,3 +44,26 @@ export async function openGroove(page: Page, song = grooveWav(126)) {
   await expect(page.locator('#song-title')).toHaveText('groove', { timeout: 60_000 })
   return song
 }
+
+/**
+ * Brings a view up: on a phone by its tab (the click sound has a button), with more room by the
+ * tab beside practice, which always shows. `part`: a part of Edit, all of which show on a computer.
+ */
+export async function show(
+  page: Page,
+  view: 'Practice' | 'Edit' | 'Export' | 'Sound',
+  part?: 'Tempo' | 'Bars' | 'Beats' | 'Sections' | 'Analysis',
+): Promise<void> {
+  const tab = (name: string) => page.getByRole('tab', { name, exact: true })
+  const phone = await tab('Practice').isVisible()
+  if (view === 'Sound' && phone) {
+    await tab('Practice').click()
+    const button = page.getByRole('button', { name: 'Click sound' })
+    await button.click()
+  } else if (phone || view !== 'Practice') await tab(view).click()
+  if (part && phone) await tab(part).click()
+}
+
+/** The file format in the export panel, and the content of an audio file. */
+export const exportChoice = (page: Page, name: 'MP3' | 'WAV' | 'MIDI' | 'More' | RegExp) =>
+  page.getByRole('radio', typeof name === 'string' ? { name, exact: true } : { name })

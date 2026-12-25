@@ -1,24 +1,72 @@
+/* Barlow and Barlow Condensed (OFL), bundled: the app never loads anything from the network. */
+@font-face {
+  font-family: Barlow;
+  font-weight: 400;
+  font-display: swap;
+  src: url('@fontsource/barlow/files/barlow-latin-400-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: Barlow;
+  font-weight: 600;
+  font-display: swap;
+  src: url('@fontsource/barlow/files/barlow-latin-600-normal.woff2') format('woff2');
+}
+/* Song titles in Polish, Czech, Turkish … */
+@font-face {
+  font-family: Barlow;
+  font-weight: 400;
+  font-display: swap;
+  src: url('@fontsource/barlow/files/barlow-latin-ext-400-normal.woff2') format('woff2');
+  unicode-range: U+0100-0130, U+0132-0151, U+0154-02BA, U+1E00-1EFF;
+}
+@font-face {
+  font-family: Barlow;
+  font-weight: 600;
+  font-display: swap;
+  src: url('@fontsource/barlow/files/barlow-latin-ext-600-normal.woff2') format('woff2');
+  unicode-range: U+0100-0130, U+0132-0151, U+0154-02BA, U+1E00-1EFF;
+}
+/* The big numbers. */
+@font-face {
+  font-family: 'Barlow Condensed';
+  font-weight: 600;
+  font-display: swap;
+  src: url('@fontsource/barlow-condensed/files/barlow-condensed-latin-600-normal.woff2')
+    format('woff2');
+}
+
 :root {
   color-scheme: dark;
   --bg: #0b0d12;
-  --surface: #151922;
-  --text: #e8eaf0;
-  --text-muted: #9aa1b2;
+  /* Behind waveforms and groups of choices. */
+  --well: #07080c;
+  --surface: #151a23;
+  --raised: #1f2632;
+  --line: #323b4b;
+  --text: #eef1f6;
+  --text-muted: #a4adbd;
+  --wave: #5d6880;
   --accent: #ff6b3d;
-  --on-accent: #0b0d12;
+  --accent-dim: #8a3d25;
+  --on-accent: #140a05;
+  --focus: #8fb8ff;
   --ok: #4ade80;
   --warn: #fbbf24;
+  --numbers: 'Barlow Condensed', 'Arial Narrow', system-ui, sans-serif;
 
   font-family:
+    Barlow,
     system-ui,
     -apple-system,
     'Segoe UI',
     Roboto,
     sans-serif;
-  line-height: 1.5;
+  line-height: 1.4;
   background: var(--bg);
   color: var(--text);
   -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 *,
@@ -27,28 +75,287 @@
   box-sizing: border-box;
 }
 
+/* Views stay in the page while another one is shown. */
+[hidden] {
+  display: none !important;
+}
+
 body {
   margin: 0;
-  min-height: 100dvh;
 }
 
-button {
-  font: inherit;
-  color: var(--on-accent);
-  background: var(--accent);
-  border: none;
-  border-radius: 0.5rem;
-  padding: 0.5rem 1rem;
-  cursor: pointer;
+#app {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
 }
 
-button:disabled {
-  background: var(--surface);
+h1,
+h2,
+h3 {
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+h3,
+legend {
+  margin: 0;
+  padding: 0;
   color: var(--text-muted);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+legend {
+  margin-bottom: 0.4rem;
+}
+
+.hint {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.warn {
+  color: var(--warn);
+}
+
+small {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  font-weight: 400;
+}
+
+/* ── Buttons ─────────────────────────────────────────────────────────────────────────────── */
+
+button,
+.button {
+  min-height: 2.75rem;
+  padding: 0 1rem;
+  border: 0;
+  border-radius: 0.75rem;
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  /* Two quick taps are two beats, not a zoom. */
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:active,
+.button:active {
+  filter: brightness(1.25);
+}
+
+button:disabled,
+button[aria-disabled='true'] {
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
-button:focus-visible {
-  outline: 2px solid var(--text);
+.primary {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 2.75rem;
+  padding: 0;
+  background: transparent;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
+}
+
+/* ── Fields ──────────────────────────────────────────────────────────────────────────────── */
+
+fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+select,
+input[type='number'],
+input[type='text'] {
+  min-height: 2.75rem;
+  padding: 0 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
+}
+
+input[type='number'],
+input[type='text'] {
+  background: var(--well);
+}
+
+select {
+  appearance: none;
+  padding-right: 2.25rem;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' fill='none' stroke='%23a4adbd' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1.5l5 5 5-5'/%3E%3C/svg%3E");
+  background-position: right 0.85rem center;
+  background-repeat: no-repeat;
+}
+
+input[type='number'] {
+  appearance: textfield;
+}
+
+/* A slider with its filled part up to `--fill`. */
+input[type='range'] {
+  --track: linear-gradient(to right, var(--accent) var(--fill, 0%), var(--line) var(--fill, 0%));
+  appearance: none;
+  min-width: 0;
+  height: 2.75rem;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type='range']::-webkit-slider-runnable-track {
+  height: 0.375rem;
+  border-radius: 0.2rem;
+  background: var(--track);
+}
+
+input[type='range']::-moz-range-track {
+  height: 0.375rem;
+  border-radius: 0.2rem;
+  background: var(--track);
+}
+
+input[type='range']::-webkit-slider-thumb {
+  appearance: none;
+  width: 1.5rem;
+  height: 1.5rem;
+  margin-top: -0.5625rem;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+input[type='range']::-moz-range-thumb {
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 0;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.switch {
+  appearance: none;
+  flex: none;
+  width: 3.25rem;
+  height: 2rem;
+  margin: 0;
+  border-radius: 1rem;
+  background: radial-gradient(circle at 1rem 50%, var(--text-muted) 0.7rem, transparent 0.75rem)
+    var(--line);
+  cursor: pointer;
+}
+
+.switch:checked {
+  background: radial-gradient(
+      circle at calc(100% - 1rem) 50%,
+      var(--on-accent) 0.7rem,
+      transparent 0.75rem
+    )
+    var(--accent);
+}
+
+/* A setting on a line: its name on the left, its control on the right. */
+.row {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 3.25rem;
+  border-bottom: 1px solid var(--raised);
+}
+
+.row small {
+  display: block;
+}
+
+/* Radio buttons next to each other: one of them is always chosen. */
+.choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  padding: 0.25rem;
+  border-radius: 0.875rem;
+  background: var(--well);
+}
+
+.choice label {
+  position: relative;
+  display: flex;
+  flex: 1 1 4rem;
+}
+
+.choice.pairs label {
+  flex-basis: 40%;
+}
+
+.choice input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.choice span {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.75rem;
+  padding: 0.25rem;
+  border-radius: 0.625rem;
+  color: var(--text-muted);
+  font-weight: 600;
+  line-height: 1.15;
+  text-align: center;
+}
+
+.choice :checked + span {
+  background: var(--raised);
+  color: var(--text);
+  /* Not by a slightly lighter color alone (NFR-10). */
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+.choice :disabled + span {
+  opacity: 0.45;
+}
+
+.choice :focus-visible + span {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* Buttons that belong together, sharing the width. */
+.group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.group > button {
+  flex: 1;
+  padding: 0 0.5rem;
+  white-space: nowrap;
 }

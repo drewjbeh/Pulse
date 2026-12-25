@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte'
+  import { MediaQuery } from 'svelte/reactivity'
   import { ANALYSIS_SAMPLE_RATE } from '../core/analysis/engine'
   import { defaultAccent, METER_CONFIDENCE_MIN } from '../core/analysis/post/build'
   import { retrackAtTempo } from '../core/analysis/post/hint'
@@ -8,11 +9,12 @@
     deleteBeat,
     mergeReanalysis,
     moveBeat,
+    sectionAt,
     setMode,
     type Range,
   } from '../core/beatmap/edit'
   import { EditHistory } from '../core/beatmap/history'
-  import { bpmAtSpeed, MAX_SPEED, MIN_SPEED, stepSpeed } from '../core/beatmap/timing'
+  import { bpmAtSpeed, stepSpeed } from '../core/beatmap/timing'
   import type { BeatMap, ClickSound, PracticeSettings, TempoMode } from '../core/beatmap/types'
   import { clickEvents, playedBeats } from '../core/click/events'
   import type { DecodedSong } from '../core/decode/sink'
@@ -23,6 +25,7 @@
   import { encodeMidi } from '../core/export/midi'
   import {
     EXPORT_DEFAULTS,
+    exportBytes,
     exportRate,
     exportSpeed,
     planExport,
@@ -36,6 +39,7 @@
     startPlan,
     type LoopRegion,
   } from '../core/practice/loop'
+  import { beatAt, beatsInBar } from '../core/practice/now'
   import { Autosave } from '../core/session/autosave'
   import {
     sessionRecords,
@@ -44,22 +48,30 @@
     type SongSettings,
     type StorageUse,
   } from '../core/session/session'
-  import { formatTime } from '../core/waveform/view'
+  import { barNumbers, formatTime, lowerBound } from '../core/waveform/view'
   import EditPanel from './editor/EditPanel.svelte'
   import Waveform from './editor/Waveform.svelte'
   import { reloadWithUpdate, updateReady } from '../platform/service-worker'
   import { AnalysisClient } from './analysis-client'
-  import type { ReanalyzeOptions } from './editor/types'
+  import type { EditPart, ReanalyzeOptions } from './editor/types'
   import { releaseEngine, takeEngine, warmEngine } from './engine-warmup'
   import { collectDiagnostics, type DiagnosticGroup } from './diagnostics'
   import { renderAudio } from './export-client'
   import ExportPanel from './ExportPanel.svelte'
   import { importAudio } from './import'
   import { Player } from './player'
+  import Practice from './Practice.svelte'
   import { chooseTarget } from './save'
   import SessionList from './sessions/SessionList.svelte'
+  import SoundPanel from './SoundPanel.svelte'
+  import StageView from './StageView.svelte'
+  import SystemCheck from './SystemCheck.svelte'
+  import Icon from './ui/Icon.svelte'
+  import Overview from './ui/Overview.svelte'
+  import Tabs from './ui/Tabs.svelte'
   import { onBack } from '../platform/back'
   import { ownFile } from '../platform/picked-file'
+  import { keepScreenOn } from '../platform/wake-lock'
   import {
     deleteSession,
     describeFile,
@@ -94,9 +106,24 @@
   const busy = $derived(
     stage.kind === 'closing' || stage.kind === 'decoding' || stage.kind === 'analyzing',
   )
+  /** No song is open, or being opened. */
+  const atHome = $derived(stage.kind === 'idle' || stage.kind === 'error')
   let groups = $state<DiagnosticGroup[] | null>(null)
   let diagnosticsFailure = $state<string | null>(null)
   let dragging = $state(false)
+
+  // What shows. On a phone one view at a time, with tabs below; with more room the list of songs is
+  // on the left, practice in the middle, and one of the other views on the right.
+  type View = 'practice' | 'edit' | 'sound' | 'export'
+  const wide = new MediaQuery('(min-width: 60rem) and (min-height: 30rem)')
+  let view = $state<View>('practice')
+  /** The view beside practice, or instead of it. */
+  const panel = $derived(wide.current && view === 'practice' ? 'edit' : view)
+  let editPart = $state<EditPart>('tempo')
+  /** The stage view covers all of it. */
+  let onStage = $state(false)
+  let check = $state<SystemCheck>()
+  let waveform = $state<Waveform>()
 
   // The open song.
   let title = $state('')
@@ -107,6 +134,10 @@
   let player = $state.raw<Player | null>(null)
   let playing = $state(false)
   let position = $state(0)
+  /** Clicks of the count-in that have sounded; null when there is none (any more). */
+  let counted = $state<number | null>(null)
+  /** What to count in the count-in of the last play, click by click. */
+  let countIn: number[] = []
 
   // Editing (SPEC §4.3): every change is one step of the history; beatMap is its current map.
   let history = $state.raw<EditHistory | null>(null)
@@ -117,7 +148,11 @@
   // edit beats (Follow mode) or select a range.
   let touch = $state<'playhead' | 'beats' | 'select'>('playhead')
   // Beats are edited in Follow mode only: in Fixed mode (also after an undo) a touch moves the playhead.
-  const touchNow = $derived(touch === 'beats' && beatMap?.mode !== 'follow' ? 'playhead' : touch)
+  const touchNow = $derived(
+    (view === 'practice' && !wide.current) || (touch === 'beats' && beatMap?.mode !== 'follow')
+      ? 'playhead'
+      : touch,
+  )
   let editMessage = $state<string | null>(null)
   // Re-analysis (FR-E3, FR-A6) decodes the file again: it is kept while the song is open.
   let sourceFile = $state.raw<File | null>(null)
@@ -144,6 +179,9 @@
   /** The export that runs, for the open song. */
   let exporting = $state<{ progress: number; abort: AbortController } | null>(null)
   let exportMessage = $state<{ text: string; warn: boolean } | null>(null)
+
+  /** What an export or a re-analysis came to, while its own panel doesn't show. */
+  let notice = $state<{ text: string; warn: boolean } | null>(null)
 
   // Saved songs (SPEC §4.7): the home screen's list, and the open song's session. Every change of
   // the open song is saved a moment later, or at once when the page is hidden or closed.
@@ -172,8 +210,29 @@
     }
   })
   const meterLabel = $derived.by(() => {
-    const meter = beatMap?.sections[0]?.meter
+    const meter = beatMap?.sections[sectionNow]?.meter
     return meter ? `${meter.num}/${meter.den}` : 'beats only'
+  })
+
+  // Where the song is. Read on every frame, these change with the beat.
+  const times = $derived(played.map((beat) => beat.t))
+  const bars = $derived(barNumbers(played))
+  const sectionNow = $derived(beatMap ? sectionAt(beatMap, position) : 0)
+  const bar = $derived(bars[lowerBound(times, position + 1e-3) - 1] || null)
+  const beatIndex = $derived(beatAt(times, position))
+  const beatCount = $derived.by(() => {
+    if (counted !== null) return Math.max(1, ...countIn)
+    const usual = beatMap?.sections[sectionNow]?.meter?.num ?? 1
+    return beatIndex < 0 ? usual : beatsInBar(played, beatIndex, usual)
+  })
+  /** The beat to show, from 1; null while nothing sounds. Without bars it blinks. */
+  const beatNow = $derived.by(() => {
+    if (!playing) return null
+    if (counted !== null) return countIn[counted - 1] ?? null
+    const beat = played[beatIndex]
+    if (!beat || beat.barPos !== null) return beat?.barPos ?? null
+    const next = times[beatIndex + 1] ?? beat.t + 0.5
+    return position < (beat.t + next) / 2 ? 1 : null
   })
 
   $effect(() => player?.setClick({ events, sound, levels }))
@@ -184,6 +243,30 @@
   )
   const loop = $derived(loopRegion && snapLoop(points, loopRegion))
   const beatsOnly = $derived(played.every((beat) => beat.barPos === null))
+  const loopText = $derived(loop && loopLength(played, loop))
+  const noLoop = $derived(!loopOn && points.length < 2)
+  /** The bars are clear, but not where they begin: said until the user has decided (FR-C5). */
+  const unsure = $derived(
+    !accent &&
+      Boolean(beatMap?.sections[0]?.meter) &&
+      (beatMap?.phaseConfidence ?? 1) < METER_CONFIDENCE_MIN,
+  )
+  const exportSeen = $derived(panel === 'export' && !onStage)
+  const analysisSeen = $derived(
+    panel === 'edit' && (wide.current || editPart === 'analysis') && !onStage,
+  )
+  /** What runs out of sight; the numbers aren't announced. */
+  const running = $derived(
+    reanalyzing !== null && !analysisSeen
+      ? `Analyzing again: ${reanalyzing}`
+      : exporting && !exportSeen
+        ? `Exporting … ${Math.round(exporting.progress * 100)}%`
+        : null,
+  )
+  // Seen in its panel, it needn't be said again.
+  $effect(() => {
+    if (exportSeen || analysisSeen) notice = null
+  })
 
   $effect(() => {
     if (!player || player.setPractice({ speed, loop: loopOn ? loop : null })) return
@@ -197,10 +280,17 @@
     const current = player
     let frame = requestAnimationFrame(function tick() {
       position = current.position
+      counted = current.counted
       frame = requestAnimationFrame(tick)
     })
-    return () => cancelAnimationFrame(frame)
+    return () => {
+      cancelAnimationFrame(frame)
+      counted = null
+    }
   })
+
+  // Nobody can touch the screen with sticks in their hands.
+  $effect(() => (playing ? keepScreenOn() : undefined))
 
   /** Never empty: Chrome's own error for a full disk has no message. */
   function messageOf(error: unknown): string {
@@ -252,6 +342,7 @@
       dropDraft(summary.id)
       if (saved) return
       saved = true
+      void refreshList() // it may show beside the song
       void keepStorage()
       const audio = file
       file = null // the copy takes its place: don't hold on to it
@@ -306,7 +397,7 @@
           warn: true,
         }
     } finally {
-      if (session?.id !== id) await refreshList()
+      await refreshList()
       copying = copying.filter((other) => other !== id)
     }
   }
@@ -423,8 +514,12 @@
       selectedBeat = null
       const seconds = ((performance.now() - started) / 1000).toFixed(1)
       reanalyzeMessage = `Re-analyzed with ${engineName(result.engine)} in ${seconds} s: ${fresh.globalBpm.toFixed(1)} BPM. Undo goes back.`
+      if (!analysisSeen) notice = { text: reanalyzeMessage, warn: false }
     } catch (error) {
-      if (current()) reanalyzeMessage = `Re-analysis failed: ${messageOf(error)}`
+      if (current()) {
+        reanalyzeMessage = `Re-analysis failed: ${messageOf(error)}`
+        if (!analysisSeen) notice = { text: reanalyzeMessage, warn: true }
+      }
     } finally {
       client.dispose()
       if (current()) {
@@ -463,12 +558,39 @@
   function setLoop(region: LoopRegion | null) {
     loopRegion = region ?? loopFrom(points, position)
     loopOn = loopRegion !== null
-    if (loopOn) selection = null
+    if (!loopOn) return
+    selection = null
+    void tick().then(() => loop && waveform?.reveal(loop))
+  }
+
+  const cycleCountIn = () =>
+    (countInBars = ((countInBars + 1) % 3) as PracticeSettings['countInBars'])
+
+  /** To or from the stage view; the focus goes along. */
+  async function stageView(on: boolean) {
+    onStage = on
+    if (!on) await focusOn('open-stage')
+  }
+
+  function show(next: View) {
+    view = next
+    if (next !== 'edit' && !wide.current) selectedBeat = null
+  }
+
+  /** What Android's Back closes before it closes the song; false if there is nothing. */
+  function stepBack(): boolean {
+    if (check?.close()) return true
+    if (onStage) void stageView(false)
+    else if (view !== 'practice' && !wide.current) show('practice')
+    else return false
+    return true
   }
 
   const changeSpeed = (steps: number) => (speed = stepSpeed(speed, steps))
 
   function shortcut(event: KeyboardEvent) {
+    if (document.querySelector('dialog[open]')) return
+    if (event.key === 'Escape' && onStage) return void stageView(false)
     const target = event.target as HTMLElement | null
     const field = target?.closest('input, select, textarea')
     const type = field instanceof HTMLInputElement ? field.type : null
@@ -501,6 +623,7 @@
       )
     void refreshList().then(warmForNew)
     const offBack = onBack(() => {
+      if (stepBack()) return true
       if (stage.kind === 'ready') void goHome()
       return stage.kind === 'ready' || stage.kind === 'closing'
     })
@@ -549,6 +672,8 @@
     reanalysis?.dispose()
     reanalysis = null
     reanalyzing = null
+    view = 'practice'
+    onStage = false
     const closing = player
     player = null
     playing = false
@@ -568,6 +693,7 @@
     exporting?.abort.abort(new Error('the song was closed'))
     exporting = null
     exportMessage = null
+    notice = null
     // The kind of file is a habit; what goes into it belongs to the song.
     exportOptions = { ...exportOptions, range: 'full', applySpeed: null, countInBars: 0 }
     reanalyzeMessage = null
@@ -624,7 +750,11 @@
     if (!releaseHold) throw new Error(`“${name}” is already open in another tab.`)
   }
 
-  const open = (file: File) => leaveSong(() => openFile(file))
+  const open = (file: File) =>
+    leaveSong(async () => {
+      await openFile(file)
+      if (stage.kind === 'ready') await focusOn('song-title')
+    })
 
   /** Opens a file: a song Pulse knows continues where it was, a new one is analyzed. */
   async function openFile(picked: File) {
@@ -709,11 +839,14 @@
   }
 
   const openSaved = (row: SessionSummary) =>
+    row.id !== session?.id &&
     leaveSong(async () => {
       stage = { kind: 'decoding', name: row.title, progress: null }
       await hold(row.file.fingerprint, row.title)
       await resume(row, null)
-      await focusOn('song-title')
+      // Also where the list stays: Space would press the song's row there, instead of playing.
+      await tick()
+      document.getElementById('song-title')?.focus()
     })
 
   /**
@@ -793,11 +926,12 @@
     const current = player
     playMessage = null
     try {
-      await current.play((from) =>
-        beatMap
-          ? startPlan(from, { countInBars }, loopOn ? loop : null, beatMap, played, accent)
-          : { from, countIn: [] },
-      )
+      await current.play((from) => {
+        if (!beatMap) return { from, countIn: [], numbers: [] }
+        const plan = startPlan(from, { countInBars }, loopOn ? loop : null, beatMap, played, accent)
+        countIn = plan.numbers
+        return plan
+      })
     } catch (error) {
       if (player === current) playMessage = `This song can't be played: ${messageOf(error)}`
     }
@@ -806,6 +940,34 @@
     position = current.position
   }
 
+  /** What the export panel says would be exported now. */
+  function currentPlan(from: DecodedSong, map: BeatMap) {
+    const used = exportSpeed(exportOptions.applySpeed, speed)
+    const plan = planExport({
+      map,
+      played,
+      clicks: events,
+      accentDownbeat: accent,
+      rate: from.sourceRate,
+      songFrames: from.frames,
+      loop: exportOptions.range === 'loop' ? loop : null,
+      speed: used,
+      countInBars: exportOptions.countInBars,
+    })
+    return { plan, used }
+  }
+
+  const estimate = $derived.by(() => {
+    if (panel !== 'export' || !song || !beatMap) return null
+    const { plan } = currentPlan(song, beatMap)
+    const seconds = plan.frames / plan.rate
+    const bytes = exportBytes(exportOptions, seconds, exportRate(exportOptions, song.sourceRate))
+    if (bytes === null) return `${minutes(seconds)} long`
+    const size =
+      bytes < 9.5e5 ? `${Math.ceil(bytes / 1e4) * 10} KB` : `${Math.round(bytes / 1e6)} MB`
+    return `${minutes(seconds)} long, about ${size}`
+  })
+
   /** Exports what the panel says (SPEC §4.6): where to first, then the file. */
   async function exportSong() {
     if (!song || !beatMap || exporting || reanalyzing || busy) return
@@ -813,20 +975,9 @@
     const exported = song
     const options = { ...exportOptions }
     const { format, mode } = options
-    const used = exportSpeed(options.applySpeed, speed)
     const range = options.range === 'loop' ? loop : null
     const rate = exported.sourceRate
-    const plan = planExport({
-      map: beatMap,
-      played,
-      clicks: events,
-      accentDownbeat: accent,
-      rate,
-      songFrames: exported.frames,
-      loop: range,
-      speed: used,
-      countInBars: options.countInBars,
-    })
+    const { plan, used } = currentPlan(exported, beatMap)
     const mix = {
       mode,
       splitClickSide: options.splitClickSide,
@@ -897,8 +1048,11 @@
     const { signal } = abort
     const from = song
     const say = (text: string, warn = false) => {
-      if (song === from) exportMessage = { text, warn }
-      else homeMessage = { text, warn }
+      if (song !== from) homeMessage = { text, warn }
+      else {
+        exportMessage = { text, warn }
+        if (!exportSeen) notice = exportMessage
+      }
     }
     exporting = { progress: 0, abort }
     exportMessage = null
@@ -938,7 +1092,13 @@
     if (exporting || (saveMessage !== null && editedNow())) event.preventDefault()
   }
 
-  const percent = $derived(Math.round(speed * 100))
+  function beatName(index: number): string {
+    const { t, barPos } = played[index]!
+    return `${barPos === null ? 'Beat' : `Bar ${bars[index]}, beat ${barPos}`} at ${formatTime(t, 0.001)}`
+  }
+
+  const tabPanel = (id: View) =>
+    ({ role: 'tabpanel', 'aria-labelledby': `tab-panel-${id}` }) as const
 
   const minutes = (sec: number) =>
     `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`
@@ -965,6 +1125,33 @@
   }}
 />
 
+{#snippet time()}
+  <span class="time" aria-label="Playhead">{formatTime(position, 0.1)}</span>
+{/snippet}
+
+{#snippet zoom()}
+  <span class="zoom">
+    <!-- Little room in the phone's practice view: there it takes a pinch. -->
+    {#if wide.current || view === 'edit'}
+      <button type="button" class="icon" aria-label="Zoom out" onclick={() => waveform?.zoom(0.5)}>
+        <Icon name="minus" />
+      </button>
+      <button type="button" class="icon" aria-label="Zoom in" onclick={() => waveform?.zoom(2)}>
+        <Icon name="plus" />
+      </button>
+    {/if}
+    <button
+      type="button"
+      class="icon"
+      aria-label="Whole song"
+      title="Shows the whole song"
+      onclick={() => waveform?.fit()}
+    >
+      <Icon name="whole" />
+    </button>
+  </span>
+{/snippet}
+
 <main
   ondragover={(event) => {
     event.preventDefault()
@@ -974,404 +1161,478 @@
   ondragleave={() => (dragging = false)}
   ondrop={dropped}
   class:dragging
+  class:wide={wide.current}
 >
-  <header>
-    <img src="/pulse.svg" alt="" width="48" height="48" />
-    <div>
+  <div class="library" hidden={onStage || (!wide.current && !atHome)}>
+    <header>
+      <img src="/pulse.svg" alt="" width="32" height="32" />
       <h1>Pulse</h1>
-      <p class="tagline">Smart metronome: finds the beat in a song and builds a click track.</p>
+      <button type="button" class="icon" aria-label="System check" onclick={() => check?.open()}>
+        <Icon name="info" />
+      </button>
+    </header>
+    <div class="open">
+      <!-- Not on focus: that comes back by itself with the window, after the picker is cancelled. -->
+      <label class="button primary" onpointerdown={() => warmEngine()}>
+        <Icon name="plus" />Open audio file
+        <input
+          id="open-file"
+          type="file"
+          accept="audio/*,.mp3,.m4a,.aac,.wav,.aif,.aiff,.aifc,.flac,.ogg,.opus,.webm"
+          onchange={picked}
+          onkeydown={(event) => (event.key === 'Enter' || event.key === ' ') && warmEngine()}
+          oncancel={() => (stage.kind !== 'idle' || sessions.length) && releaseEngine()}
+          disabled={busy}
+        />
+      </label>
+      <p class="hint">WAV, AIFF, MP3, M4A, FLAC, Ogg Vorbis or Opus, up to 15 minutes</p>
     </div>
-  </header>
+    <div class="songs">
+      {#if sessions.length}
+        <SessionList
+          {sessions}
+          {storage}
+          {copying}
+          current={session &&
+            beatMap && {
+              id: session.id,
+              bpm: beatMap.globalBpm,
+              meter: beatMap.sections[0]?.meter ?? null,
+              audio: session.audio,
+            }}
+          onopen={(saved) => void openSaved(saved)}
+          onrename={(saved, to) => void renameSong(saved, to)}
+          ondelete={(saved) => void deleteSong(saved)}
+        />
+      {:else if !wide.current}
+        {@render welcome()}
+      {/if}
+    </div>
+  </div>
 
-  <section class="open">
-    <!-- Not on focus: that comes back by itself with the window, after the picker is cancelled. -->
-    <label class="button" onpointerdown={() => warmEngine()}>
-      Open audio file
-      <input
-        id="open-file"
-        type="file"
-        accept="audio/*,.mp3,.m4a,.aac,.wav,.aif,.aiff,.aifc,.flac,.ogg,.opus,.webm"
-        onchange={picked}
-        onkeydown={(event) => (event.key === 'Enter' || event.key === ' ') && warmEngine()}
-        oncancel={() => (stage.kind !== 'idle' || sessions.length) && releaseEngine()}
-        disabled={busy}
-      />
-    </label>
-    <p class="hint">
-      Or drop a file here. WAV, AIFF, MP3, M4A, FLAC, Ogg Vorbis or Opus, up to 15 minutes.
+  <div class="work" class:home={atHome}>
+    <!-- These two are always in the DOM, like the update notice: what is put into them is announced. -->
+    <p class="stage" class:warn={stage.kind === 'error'} role="status" aria-live="polite">
+      {#if stage.kind === 'decoding'}
+        Decoding {stage.name}{stage.progress !== null
+          ? ` … ${Math.round(stage.progress * 100)}%`
+          : ' …'}
+      {:else if stage.kind === 'analyzing'}
+        Detecting beats and bars in {stage.name} …
+      {:else if stage.kind === 'closing'}
+        Saving …
+      {:else if stage.kind === 'error'}
+        {stage.message}
+      {/if}
     </p>
-  </section>
+    <p class="home-message" class:warn={homeMessage?.warn} role="status">
+      {homeMessage?.text ?? ''}
+    </p>
 
-  <p class="stage" role="status" aria-live="polite">
-    {#if stage.kind === 'decoding'}
-      Decoding {stage.name}{stage.progress !== null
-        ? ` … ${Math.round(stage.progress * 100)}%`
-        : ' …'}
-    {:else if stage.kind === 'analyzing'}
-      Detecting beats and bars in {stage.name} …
-    {:else if stage.kind === 'closing'}
-      Saving …
-    {:else if stage.kind === 'error'}
-      <span class="warn">{stage.message}</span>
+    {#if stage.kind === 'decoding' || stage.kind === 'analyzing'}
+      <div class="busy">
+        <progress
+          value={stage.kind === 'decoding' ? (stage.progress ?? undefined) : undefined}
+          aria-label="Opening the song"
+        ></progress>
+      </div>
+    {:else if atHome && wide.current}
+      {@render welcome()}
     {/if}
-  </p>
 
-  <!-- Always in the DOM, like the update notice: it announces what is put into it. -->
-  <p class={homeMessage?.warn ? 'warn' : 'hint'} role="status">{homeMessage?.text ?? ''}</p>
-  {#if stage.kind === 'idle' || stage.kind === 'error'}
-    {#if sessions.length}
-      <SessionList
-        {sessions}
-        {storage}
-        {copying}
-        onopen={(saved) => void openSaved(saved)}
-        onrename={(saved, to) => void renameSong(saved, to)}
-        ondelete={(saved) => void deleteSong(saved)}
-      />
-    {/if}
-  {/if}
-
-  <!-- Still shown while it is being saved and closed: it stays if that fails. -->
-  {#if (stage.kind === 'ready' || stage.kind === 'closing') && beatMap && player}
-    <section class="song" aria-labelledby="song-title">
-      <div class="heading">
-        <h2 id="song-title" tabindex="-1">{title}</h2>
-        <button type="button" class="ghost" onclick={() => void goHome()}>All songs</button>
-      </div>
-      <p class="hint">{format}, {minutes(player.duration)}</p>
-      {#if saveMessage !== null}
-        <div class="warn" role="alert">
-          <p>
-            Your edits aren't being saved: {saveMessage}. Pulse keeps trying. Export the beats
-            (JSON) to keep them.
-          </p>
-          {#if leaving}
-            <button
-              type="button"
-              class="ghost"
-              onclick={() => leaving && void leaveSong(leaving, true)}
-            >
-              Leave without saving
-            </button>
-          {/if}
-        </div>
-      {:else}
-        <p class={audioMessage ? 'warn' : 'hint'} role="status">
-          {#if audioMessage}
-            Your edits are saved, but not the audio: {audioMessage}. To come back to this song, open
-            its file again.
-          {:else}
-            {saved ? 'Saved on this device' : 'Saving …'}
-          {/if}
-        </p>
-      {/if}
-      <dl class="readout">
-        <dt>Tempo</dt>
-        <dd>
-          {beatMap.globalBpm.toFixed(1)} BPM{beatMap.mode === 'fixed' && beatMap.sections.length > 1
-            ? ` (${beatMap.sections.length} tempo sections)`
-            : ''}
-          {#if speed !== 1}
-            <span class="hint">
-              ({bpmAtSpeed(beatMap.globalBpm, speed).toFixed(1)} BPM at {percent}%)
-            </span>
-          {/if}
-        </dd>
-        <dt>Meter</dt>
-        <dd>
-          {meterLabel}
-          <span class="hint">
-            {beatMap.sections[0]?.meter && beatMap.phaseConfidence < METER_CONFIDENCE_MIN
-              ? '(downbeat uncertain: accent off; shift it if beat 1 is elsewhere)'
-              : `(confidence ${Math.round(Math.min(beatMap.meterConfidence, beatMap.phaseConfidence) * 100)}%)`}
-          </span>
-        </dd>
-        <dt>Beats</dt>
-        <dd>
-          {beatMap.beats.length}
-          <span class="hint">
-            ({beatMap.engine === 'beatthis-small0' ? 'Beat This!' : 'Essentia'})
-          </span>
-        </dd>
-      </dl>
-
-      <div class="controls">
-        <button type="button" class="play" onclick={toggle} disabled={reanalyzing !== null}>
-          {playing ? 'Stop' : 'Play'}
-        </button>
-        <span class="time" aria-label="Playhead">{formatTime(position, 0.1)}</span>
-
-        <button
-          type="button"
-          class="ghost toggle"
-          aria-pressed={loopOn}
-          disabled={!loopOn && points.length < 2}
-          title="Loop on or off (L)"
-          onclick={toggleLoop}
-        >
-          Loop
-        </button>
-
-        <div class="speed" role="group" aria-label="Speed">
-          <button
-            type="button"
-            class="ghost"
-            aria-label="5% slower"
-            title="5% slower (,)"
-            aria-disabled={speed <= MIN_SPEED}
-            onclick={() => changeSpeed(-1)}
-          >
-            −5%
-          </button>
-          <label>
-            Speed <output>{percent}%</output>
-            <input
-              type="range"
-              min={MIN_SPEED * 100}
-              max={MAX_SPEED * 100}
-              step="5"
-              value={percent}
-              oninput={(event) => (speed = stepSpeed(event.currentTarget.valueAsNumber / 100, 0))}
-            />
-          </label>
-          <button
-            type="button"
-            class="ghost"
-            aria-label="5% faster"
-            title="5% faster (.)"
-            aria-disabled={speed >= MAX_SPEED}
-            onclick={() => changeSpeed(1)}
-          >
-            +5%
-          </button>
-        </div>
-
-        <label>
-          Count-in
-          <select bind:value={countInBars}>
-            <option value={0}>Off</option>
-            <option value={1}>{beatsOnly ? '4 beats' : '1 bar'}</option>
-            <option value={2}>{beatsOnly ? '8 beats' : '2 bars'}</option>
-          </select>
-        </label>
-      </div>
-      {#if loop}
-        <div class="controls">
-          <p class="hint">
-            Loop {loopOn ? '' : 'off: '}{formatTime(loop.start, 0.1)}–{formatTime(loop.end, 0.1)}
-            ({loopLength(played, loop)})
-          </p>
-          <button
-            type="button"
-            class="ghost"
-            title="Moves the loop to the playhead"
-            onclick={() => setLoop(null)}
-          >
-            {beatsOnly ? '4 beats' : '4 bars'} from here
-          </button>
-        </div>
-      {/if}
-      {#if playMessage}<p class="warn" role="alert">{playMessage}</p>{/if}
-
-      <div class="controls settings">
-        <fieldset>
-          <legend>Tempo mode</legend>
-          {#each ['fixed', 'follow'] as const as option (option)}
-            <label>
-              <input
-                type="radio"
-                name="mode"
-                value={option}
-                checked={beatMap.mode === option}
-                onchange={() => chooseMode(option)}
-              />
-              {option === 'fixed' ? 'Fixed grid' : 'Follow'}{beatMap.suggestedMode === option
-                ? ' (suggested)'
-                : ''}
-            </label>
-          {/each}
-        </fieldset>
-
-        <label class="switch">
-          <input type="checkbox" bind:checked={accent} />
-          Accent beat 1
-        </label>
-
-        <label>
-          Subdivision
-          <select bind:value={subdivision}>
-            <option value={1}>None</option>
-            <option value={2}>8ths</option>
-            <option value={3}>Triplets</option>
-            <option value={4}>16ths</option>
-          </select>
-        </label>
-
-        <label>
-          Sound
-          <select bind:value={sound}>
-            <option value="woodblock">Woodblock</option>
-            <option value="beep">Beep</option>
-            <option value="sidestick">Sidestick</option>
-            <option value="cowbell">Cowbell</option>
-          </select>
-        </label>
-
-        <label>
-          Music {musicDb} dB
-          <input type="range" min="-30" max="6" step="1" bind:value={musicDb} />
-        </label>
-        <label>
-          Click {clickDb} dB
-          <input type="range" min="-30" max="6" step="1" bind:value={clickDb} />
-        </label>
-      </div>
-
-      <h3>Edit</h3>
-      <div class="controls">
-        <button
-          type="button"
-          class="ghost"
-          disabled={!undoState.undo}
-          onclick={undo}
-          title={undoState.undo ? `Undo ${undoState.undo}` : undefined}
-        >
-          Undo
-        </button>
-        <button
-          type="button"
-          class="ghost"
-          disabled={!undoState.redo}
-          onclick={redo}
-          title={undoState.redo ? `Redo ${undoState.redo}` : undefined}
-        >
-          Redo
-        </button>
-        <fieldset>
-          <legend>Touch</legend>
-          {#each [['playhead', 'Playhead'], ['beats', 'Edit beats'], ['select', 'Select range']] as const as [value, label] (value)}
-            <label
-              title={value === 'beats' && beatMap.mode !== 'follow'
-                ? 'Beats are edited in Follow mode'
-                : undefined}
-            >
-              <input
-                type="radio"
-                name="touch"
-                {value}
-                checked={touchNow === value}
-                disabled={value === 'beats' && beatMap.mode !== 'follow'}
-                onchange={() => {
-                  touch = value
-                  if (value !== 'beats') selectedBeat = null
-                }}
-              />
-              {label}
-            </label>
-          {/each}
-        </fieldset>
-        {#if selection}
-          <span class="hint">
-            Selected {formatTime(selection[0], 0.1)}–{formatTime(selection[1], 0.1)}
-          </span>
-          <button
-            type="button"
-            class="ghost"
-            disabled={points.length < 2}
-            onclick={() => selection && setLoop({ start: selection[0], end: selection[1] })}
-          >
-            Loop selection
-          </button>
-          <button type="button" class="ghost" onclick={() => (selection = null)}>Clear</button>
-        {/if}
-      </div>
-      {#if editMessage}<p class="warn" role="status">{editMessage}</p>{/if}
-
-      {#if peaks}
-        <Waveform
+    <!-- Still shown while it is being saved and closed: it stays if that fails. -->
+    {#if (stage.kind === 'ready' || stage.kind === 'closing') && beatMap && player}
+      {#if onStage}
+        <StageView
+          {title}
+          bpm={bpmAtSpeed(beatMap.globalBpm, speed)}
+          {bar}
+          {beatCount}
+          beat={beatNow}
+          counting={playing && counted !== null}
+          {beatsOnly}
+          {playing}
+          blocked={reanalyzing !== null}
+          {speed}
+          {loopOn}
+          {noLoop}
+          {loop}
+          loopText={loopText ?? ''}
+          countInText={countInBars === 0
+            ? 'off'
+            : beatsOnly
+              ? `${4 * countInBars} beats`
+              : `${countInBars} ${countInBars === 1 ? 'bar' : 'bars'}`}
+          countInOn={countInBars > 0}
           {peaks}
           duration={player.duration}
-          beats={played}
-          sections={beatMap.sections}
           {position}
-          {playing}
-          editable={touchNow === 'beats'}
-          selectMode={touchNow === 'select'}
-          {selection}
-          {loop}
-          {loopOn}
-          {selectedBeat}
-          onseek={seek}
-          onselectbeat={(index) => (selectedBeat = index)}
-          onmovebeat={(index, t) => edit('Move beat', (m) => moveBeat(m, index, trackedTime(t)))}
-          onaddbeat={(t) => {
-            edit('Add beat', (m) => addBeat(m, trackedTime(t)))
-            selectedBeat = null
-          }}
-          ondeletebeat={(index) => {
-            edit('Delete beat', (m) => deleteBeat(m, index))
-            selectedBeat = null
-          }}
-          onselect={(range) => (selection = range)}
+          message={playMessage ?? notice?.text ?? null}
+          {running}
+          onleave={() => void stageView(false)}
+          ontoggle={() => void toggle()}
+          onspeed={changeSpeed}
+          onloop={toggleLoop}
+          oncountin={cycleCountIn}
         />
       {/if}
+      <section class="song {view}" aria-labelledby="song-title" hidden={onStage}>
+        <div class="main">
+          <div class="head">
+            <button
+              type="button"
+              class="icon"
+              aria-label="All songs"
+              title="Closes the song"
+              onclick={() => void goHome()}
+            >
+              <Icon name="back" />
+            </button>
+            <div class="name">
+              <h2 id="song-title" tabindex="-1">{title}</h2>
+              <p class="hint">
+                {minutes(player.duration)}<span role="status">
+                  {saveMessage === null && !audioMessage
+                    ? ` · ${saved ? 'Saved on this device' : 'Saving …'}`
+                    : ''}
+                </span>
+              </p>
+            </div>
+            {#if wide.current || view === 'edit'}
+              <button
+                type="button"
+                class="icon"
+                aria-label="Undo"
+                disabled={!undoState.undo}
+                onclick={undo}
+                title={undoState.undo ? `Undo ${undoState.undo}` : undefined}
+              >
+                <Icon name="undo" />
+              </button>
+              <button
+                type="button"
+                class="icon"
+                aria-label="Redo"
+                disabled={!undoState.redo}
+                onclick={redo}
+                title={undoState.redo ? `Redo ${undoState.redo}` : undefined}
+              >
+                <Icon name="redo" />
+              </button>
+            {/if}
+            {#if !wide.current && view !== 'edit'}
+              <button
+                type="button"
+                class="icon"
+                aria-label="Click sound"
+                aria-pressed={view === 'sound'}
+                onclick={() => show(view === 'sound' ? 'practice' : 'sound')}
+              >
+                <Icon name="sound" />
+              </button>
+            {/if}
+            {#if wide.current || view === 'practice'}
+              <button
+                type="button"
+                class="icon"
+                id="open-stage"
+                aria-label="Stage view"
+                title="Stage view: the beat in large, to read from the drum kit"
+                onclick={() => void stageView(true)}
+              >
+                <Icon name="stage" />
+              </button>
+            {/if}
+          </div>
 
-      <EditPanel
-        map={beatMap}
-        {selection}
-        {selectedBeat}
-        {position}
-        onedit={edit}
-        onmeterset={() => (accent = true)}
-        onreanalyze={(options) => void reanalyze(options)}
-        {retrackTempo}
-        {reanalyzing}
-        {reanalyzeMessage}
-        onselectbeat={(index) => (selectedBeat = index)}
-      />
+          <div class="alerts">
+            {#if saveMessage !== null}
+              <div class="alert warn" role="alert">
+                <p>
+                  Your edits aren't being saved: {saveMessage}. Pulse keeps trying. Export the beats
+                  (JSON) to keep them.
+                </p>
+                {#if leaving}
+                  <button type="button" onclick={() => leaving && void leaveSong(leaving, true)}>
+                    Leave without saving
+                  </button>
+                {/if}
+              </div>
+            {/if}
+            <p class="alert warn" role="status">
+              {#if audioMessage && saveMessage === null}
+                Your edits are saved, but not the audio: {audioMessage}. To come back to this song,
+                open its file again.
+              {/if}
+            </p>
+            <p class="alert" role="status" class:warn={notice?.warn}>{notice?.text ?? ''}</p>
+            {#if running}<p class="alert hint">{running}</p>{/if}
+          </div>
 
-      <ExportPanel
-        bind:options={exportOptions}
-        {loop}
-        {speed}
-        songRate={song?.sourceRate ?? 44_100}
-        {beatsOnly}
-        progress={exporting?.progress ?? null}
-        blocked={reanalyzing !== null}
-        message={exportMessage}
-        onexport={() => void exportSong()}
-        oncancel={() => exporting?.abort.abort(CANCELLED)}
-        onexportbeats={() => void exportBeats()}
-      />
-    </section>
-  {/if}
+          <div class="readout">
+            <p class="tempo">
+              <strong>{bpmAtSpeed(beatMap.globalBpm, speed).toFixed(1)}</strong> BPM
+              {#if speed !== 1}
+                <small>{Math.round(speed * 100)}% of {beatMap.globalBpm.toFixed(1)} BPM</small>
+              {/if}
+            </p>
+            <p class="bar">
+              <strong>{beatsOnly ? '' : `Bar ${bar ?? '–'}`}</strong>
+              <small>
+                {meterLabel}{unsure ? ', beat 1 uncertain' : ''}
+                {#if wide.current || view !== 'edit'}· {@render time()}{/if}
+              </small>
+            </p>
+          </div>
 
-  <details>
-    <summary>System check</summary>
-    {#if diagnosticsFailure}
-      <p class="warn">System check failed: {diagnosticsFailure}</p>
-    {:else if !groups}
-      <p class="hint">Checking this device…</p>
-    {:else}
-      {#each groups as group (group.title)}
-        <h3>{group.title}</h3>
-        <dl>
-          {#each group.rows as row (row.label)}
-            <dt>{row.label}</dt>
-            <dd class={row.status}>{row.value}</dd>
-          {/each}
-        </dl>
-      {/each}
+          <div class="wave">
+            {#if peaks}
+              {#if wide.current}
+                <Overview {peaks} duration={player.duration} {position} {loop} {loopOn} />
+              {/if}
+              <div class="canvas">
+                <Waveform
+                  bind:this={waveform}
+                  {peaks}
+                  duration={player.duration}
+                  beats={played}
+                  sections={beatMap.sections}
+                  {position}
+                  {playing}
+                  editable={touchNow === 'beats'}
+                  selectMode={touchNow === 'select'}
+                  {selection}
+                  {loop}
+                  {loopOn}
+                  {selectedBeat}
+                  onseek={seek}
+                  onselectbeat={(index) => (selectedBeat = index)}
+                  onmovebeat={(index, t) =>
+                    edit('Move beat', (m) => moveBeat(m, index, trackedTime(t)))}
+                  onaddbeat={(t) => {
+                    edit('Add beat', (m) => addBeat(m, trackedTime(t)))
+                    selectedBeat = null
+                  }}
+                  ondeletebeat={(index) => {
+                    edit('Delete beat', (m) => deleteBeat(m, index))
+                    selectedBeat = null
+                  }}
+                  onselect={(range) => (selection = range)}
+                  onloop={(region) => (loopRegion = region)}
+                />
+              </div>
+            {/if}
+
+            <div class="tools">
+              {#if !wide.current && view === 'edit'}
+                <span class="info">
+                  {@render time()}
+                  {#if selectedBeat !== null && played[selectedBeat]}
+                    <small>{beatName(selectedBeat)}</small>
+                  {/if}
+                </span>
+                <button
+                  type="button"
+                  class="icon"
+                  aria-label={playing ? 'Stop' : 'Play'}
+                  disabled={reanalyzing !== null}
+                  onclick={toggle}
+                >
+                  <Icon name={playing ? 'stop' : 'play'} />
+                </button>
+              {:else if loop}
+                <p class="hint info">
+                  Loop {loopOn ? '' : 'off: '}{formatTime(loop.start)}–{formatTime(loop.end)} ({loopText})
+                </p>
+              {:else}
+                <span class="info"></span>
+              {/if}
+              {@render zoom()}
+              {#if loop && (wide.current || view === 'practice')}
+                <button
+                  type="button"
+                  title="Moves the loop to the playhead"
+                  onclick={() => setLoop(null)}
+                >
+                  {beatsOnly ? '4 beats' : '4 bars'} from here
+                </button>
+              {/if}
+            </div>
+
+            {#if wide.current || view === 'edit'}
+              <div class="tools">
+                <fieldset class="choice" aria-label="What a touch on the waveform does">
+                  {#each [['playhead', 'Playhead'], ['beats', 'Edit beats'], ['select', 'Select range']] as const as [value, label] (value)}
+                    <label
+                      title={value === 'beats' && beatMap.mode !== 'follow'
+                        ? 'Beats are edited in Follow mode'
+                        : undefined}
+                    >
+                      <input
+                        type="radio"
+                        name="touch"
+                        {value}
+                        checked={touchNow === value}
+                        disabled={value === 'beats' && beatMap.mode !== 'follow'}
+                        onchange={() => {
+                          touch = value
+                          if (value !== 'beats') selectedBeat = null
+                        }}
+                      />
+                      <span>{label}</span>
+                    </label>
+                  {/each}
+                </fieldset>
+                {#if selection}
+                  <span class="hint">
+                    Selected {formatTime(selection[0], 0.1)}–{formatTime(selection[1], 0.1)}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={points.length < 2}
+                    onclick={() => selection && setLoop({ start: selection[0], end: selection[1] })}
+                  >
+                    Loop selection
+                  </button>
+                  <button type="button" onclick={() => (selection = null)}>Clear</button>
+                {:else if wide.current && selectedBeat !== null && played[selectedBeat]}
+                  <span class="hint">{beatName(selectedBeat)}</span>
+                {/if}
+              </div>
+            {/if}
+            {#if editMessage}<p class="alert warn" role="status">{editMessage}</p>{/if}
+          </div>
+
+          {#if playMessage}<p class="alert warn" role="alert">{playMessage}</p>{/if}
+
+          <div
+            class="controls"
+            id="panel-practice"
+            hidden={!wide.current && view !== 'practice'}
+            {...wide.current ? {} : tabPanel('practice')}
+          >
+            <Practice
+              {playing}
+              blocked={reanalyzing !== null}
+              {beatCount}
+              beat={beatNow}
+              {beatsOnly}
+              {loopOn}
+              {noLoop}
+              loopText={loopOn && loopText ? loopText : 'Off'}
+              bind:countInBars
+              bind:speed
+              bind:musicDb
+              bind:clickDb
+              ontoggle={() => void toggle()}
+              onloop={toggleLoop}
+              onspeed={changeSpeed}
+            />
+          </div>
+        </div>
+
+        <div class="side" hidden={!wide.current && view === 'practice'}>
+          {#if wide.current}
+            <Tabs
+              label="Tools"
+              tabs={[
+                { id: 'edit', label: 'Edit' },
+                { id: 'export', label: 'Export' },
+                { id: 'sound', label: 'Sound' },
+              ]}
+              selected={panel}
+              panel={(id) => `panel-${id}`}
+              onselect={show}
+            />
+          {/if}
+          <div class="panel" id="panel-edit" hidden={panel !== 'edit'} {...tabPanel('edit')}>
+            <EditPanel
+              map={beatMap}
+              source={format}
+              stacked={wide.current}
+              bind:part={editPart}
+              {selection}
+              {selectedBeat}
+              {position}
+              onedit={edit}
+              onmode={chooseMode}
+              onmeterset={() => (accent = true)}
+              onreanalyze={(options) => void reanalyze(options)}
+              {retrackTempo}
+              {reanalyzing}
+              {reanalyzeMessage}
+              onselectbeat={(index) => (selectedBeat = index)}
+            />
+          </div>
+          <div class="panel" id="panel-export" hidden={panel !== 'export'} {...tabPanel('export')}>
+            <ExportPanel
+              bind:options={exportOptions}
+              loop={loop && {
+                length: loopText ?? '',
+                times: `${formatTime(loop.start)}–${formatTime(loop.end)}`,
+              }}
+              {speed}
+              songRate={song?.sourceRate ?? 44_100}
+              {beatsOnly}
+              {estimate}
+              progress={exporting?.progress ?? null}
+              blocked={reanalyzing !== null}
+              message={exportMessage}
+              onexport={() => void exportSong()}
+              oncancel={() => exporting?.abort.abort(CANCELLED)}
+              onexportbeats={() => void exportBeats()}
+            />
+          </div>
+          <div
+            class="panel sounds"
+            id="panel-sound"
+            hidden={panel !== 'sound'}
+            {...wide.current ? tabPanel('sound') : { role: 'group', 'aria-label': 'Click sound' }}
+          >
+            <SoundPanel bind:sound bind:accent bind:subdivision {beatsOnly} {unsure} />
+          </div>
+        </div>
+
+        {#if !wide.current}
+          <Tabs
+            label="Views"
+            look="bar"
+            tabs={[
+              { id: 'practice', label: 'Practice', icon: 'practice' },
+              { id: 'edit', label: 'Edit', icon: 'edit' },
+              { id: 'export', label: 'Export', icon: 'export' },
+            ]}
+            selected={view}
+            panel={(id) => `panel-${id}`}
+            onselect={show}
+          />
+        {/if}
+      </section>
     {/if}
-  </details>
+  </div>
 </main>
+
+<SystemCheck bind:this={check} {groups} failure={diagnosticsFailure} />
+
+{#snippet welcome()}
+  <div class="welcome">
+    <img src="/pulse.svg" alt="" width="72" height="72" />
+    <p>Pulse finds the beat in a song, and plays a click along with it.</p>
+    <p class="hint">
+      {wide.current ? 'Open an audio file, or drop a file here.' : 'Open an audio file to start.'} Nothing
+      leaves this device.
+    </p>
+  </div>
+{/snippet}
 
 <style>
   main {
-    max-width: 44rem;
-    min-height: 100dvh;
-    margin: 0 auto;
-    padding: max(1.5rem, env(safe-area-inset-top)) 1.25rem 3rem;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    padding-top: env(safe-area-inset-top);
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
   }
 
   main.dragging {
@@ -1379,39 +1640,57 @@
     outline-offset: -0.5rem;
   }
 
+  /* ── The songs ─────────────────────────────────────────────────────────────────────────── */
+
+  /* On a phone: messages above the list, and the button at the bottom, where the thumb is. */
+  .library {
+    display: contents;
+  }
+
   header {
     display: flex;
-    gap: 1rem;
+    gap: 0.75rem;
     align-items: center;
+    padding: 0.75rem 0.5rem 0.75rem 1.25rem;
   }
 
   h1 {
+    flex: 1;
     margin: 0;
-    font-size: 2rem;
-    letter-spacing: -0.02em;
+    font-size: 1.6rem;
   }
 
-  .tagline,
-  .hint {
-    margin: 0.25rem 0 0;
-    color: var(--text-muted);
+  .songs {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    order: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: 0 1.25rem;
   }
 
   .open {
-    margin: 2rem 0 1rem;
+    order: 2;
+    padding: 0.75rem 1.25rem max(1rem, env(safe-area-inset-bottom));
+    text-align: center;
   }
 
-  /* A label styled as the button, so the native file input does the picking. */
+  .open p {
+    margin-top: 0.5rem;
+    font-size: 0.85rem;
+  }
+
+  /* A label styled as a button, so the native file input does the picking. */
   .button {
     position: relative;
-    display: inline-flex;
+    display: flex;
+    gap: 0.6rem;
     align-items: center;
-    min-height: 3rem;
-    padding: 0 1.5rem;
-    border-radius: 0.5rem;
-    background: var(--accent);
-    color: var(--on-accent);
-    cursor: pointer;
+    justify-content: center;
+    min-height: 3.75rem;
+    border-radius: 1rem;
+    font-size: 1.1rem;
   }
 
   .button input {
@@ -1422,165 +1701,433 @@
   }
 
   .button:focus-within {
-    outline: 2px solid var(--text);
+    outline: 2px solid var(--focus);
     outline-offset: 2px;
   }
 
-  .stage {
-    min-height: 1.5rem;
+  .button:has(:disabled) {
+    opacity: 0.45;
+    cursor: not-allowed;
   }
 
-  .song {
-    padding: 1rem 1.25rem 1.25rem;
-    border-radius: 0.75rem;
-    background: var(--surface);
-  }
-
-  .song h2 {
-    margin: 0;
-    overflow-wrap: anywhere;
-  }
-
-  .heading {
+  .welcome,
+  .busy {
     display: flex;
-    gap: 1rem;
-    align-items: start;
-    justify-content: space-between;
+    flex: 1;
+    flex-direction: column;
+    gap: 0.5rem;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+    text-align: center;
   }
 
-  #song-title:focus {
-    outline: none;
+  .welcome p {
+    max-width: 24rem;
+    margin: 0;
   }
 
-  .heading .ghost {
+  .busy progress {
+    width: min(18rem, 80%);
+    accent-color: var(--accent);
+  }
+
+  .work {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .work.home {
     flex: none;
   }
 
-  .readout {
-    margin: 1rem 0;
-  }
-
-  .controls {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.75rem 1.25rem;
-    align-items: center;
-  }
-
-  .controls label {
-    display: inline-flex;
-    gap: 0.4rem;
-    align-items: center;
-  }
-
-  .time {
-    min-width: 4.5rem;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .ghost {
-    min-height: 2.25rem;
-    padding: 0 0.75rem;
-    background: transparent;
-    color: var(--text);
-    border: 1px solid var(--text-muted);
-  }
-
-  .ghost:disabled,
-  .ghost[aria-disabled='true'] {
-    opacity: 0.45;
-  }
-
-  .settings {
-    margin-top: 1rem;
-  }
-
-  /* The label says whether it is on to a screen reader; the check mark says it to the eye. */
-  .toggle[aria-pressed='true'] {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: var(--on-accent);
-  }
-
-  .toggle[aria-pressed='true']::before {
-    content: '✓ ';
-    content: '✓ ' / '';
-  }
-
-  .speed {
-    display: inline-flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-    align-items: center;
-  }
-
-  .speed output {
-    min-width: 3rem;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .play {
-    min-width: 6rem;
-    min-height: 3rem;
-    font-size: 1.1rem;
-  }
-
-  fieldset {
-    display: inline-flex;
-    gap: 0.75rem;
+  .stage,
+  .home-message,
+  .alert {
+    flex: none;
     margin: 0;
-    padding: 0.25rem 0.75rem 0.5rem;
-    border: 1px solid var(--text-muted);
-    border-radius: 0.5rem;
-  }
-
-  details {
-    margin-top: 2.5rem;
-  }
-
-  summary {
-    cursor: pointer;
-    color: var(--text-muted);
-  }
-
-  h3 {
-    margin: 1.5rem 0 0.5rem;
-    font-size: 0.85rem;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--text-muted);
-  }
-
-  dl {
-    display: grid;
-    grid-template-columns: minmax(10rem, 1fr) 2fr;
-    gap: 0.35rem 1rem;
-    margin: 0;
-  }
-
-  dt {
-    color: var(--text-muted);
-  }
-
-  dd {
-    margin: 0;
+    padding: 0.5rem 1.25rem;
     overflow-wrap: anywhere;
   }
 
-  /* Status is shown by a symbol as well as colour (SPEC NFR-10: no colour-only meaning). */
-  dd.ok::before {
-    content: '✓ ';
-    color: var(--ok);
+  /* Empty, they take no space but stay in the accessibility tree. */
+  .stage:empty,
+  .home-message:empty,
+  .alert:empty {
+    padding: 0;
   }
 
-  dd.warn::before {
-    content: '! ';
-    color: var(--warn);
+  .alert p {
+    margin: 0 0 0.5rem;
   }
 
-  .warn {
-    color: var(--warn);
+  /* ── The open song ─────────────────────────────────────────────────────────────────────── */
+
+  .song {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
   }
+
+  .main {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .practice .main {
+    flex: 1;
+    overflow: auto;
+  }
+
+  .head {
+    display: flex;
+    flex: none;
+    align-items: center;
+    padding: 0.4rem 0.5rem;
+  }
+
+  .name {
+    flex: 1;
+    min-width: 0;
+    padding: 0 0.25rem;
+  }
+
+  h2 {
+    margin: 0;
+    overflow: hidden;
+    font-size: 1.15rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  h2:focus {
+    outline: none;
+  }
+
+  .name .hint {
+    font-size: 0.85rem;
+  }
+
+  .icon[aria-pressed='true'] {
+    background: var(--raised);
+    box-shadow: inset 0 0 0 1.5px var(--accent);
+  }
+
+  .readout {
+    display: flex;
+    flex: none;
+    align-items: end;
+    justify-content: space-between;
+    padding: 0 1.25rem 0.6rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .readout p {
+    margin: 0;
+  }
+
+  .readout strong {
+    font-family: var(--numbers);
+    font-weight: 600;
+    line-height: 0.95;
+  }
+
+  .tempo {
+    color: var(--text-muted);
+  }
+
+  .tempo strong {
+    color: var(--text);
+    font-size: 3.75rem;
+  }
+
+  .bar {
+    text-align: end;
+  }
+
+  .bar strong {
+    font-size: 2.1rem;
+  }
+
+  .readout small {
+    display: block;
+    font-size: 0.95rem;
+  }
+
+  .tempo small {
+    line-height: 1;
+  }
+
+  .edit .readout,
+  .export .readout,
+  .sound .readout,
+  .export .wave,
+  .sound .wave {
+    display: none;
+  }
+
+  .wave {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+  }
+
+  .practice .wave {
+    flex: 1;
+  }
+
+  .canvas {
+    flex: 1 0 11rem;
+  }
+
+  .practice .canvas {
+    flex-basis: 9rem;
+  }
+
+  .tools {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.5rem;
+    align-items: center;
+    padding: 0.25rem 0.5rem 0 1.25rem;
+  }
+
+  .tools .choice {
+    flex: 1 1 18rem;
+  }
+
+  .tools + .tools {
+    padding-right: 1.25rem;
+  }
+
+  .tools > button:last-child:not(.icon) {
+    padding: 0 0.7rem;
+  }
+
+  .info {
+    flex: 1;
+    white-space: nowrap;
+  }
+
+  /* A small phone. */
+  @media (max-width: 24rem) {
+    p.info {
+      font-size: 0.85rem;
+    }
+
+    .practice .tools {
+      gap: 0;
+      padding-inline: 1rem 0.5rem;
+    }
+  }
+
+  @media (max-height: 44rem) {
+    .tempo strong {
+      font-size: 2.75rem;
+    }
+
+    .practice .canvas {
+      flex-basis: 7rem;
+    }
+  }
+
+  .info small {
+    display: block;
+  }
+
+  .time {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .zoom {
+    display: flex;
+  }
+
+  .controls {
+    container-type: inline-size;
+    flex: none;
+    padding: 0.5rem 1.25rem 0.75rem;
+  }
+
+  .side {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .panel {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: 0.5rem 1.25rem 1rem;
+  }
+
+  #panel-export {
+    padding-bottom: 0;
+  }
+
+  .sounds:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+  }
+
+  /* A split screen, or the keyboard is open: the edit view scrolls as a whole. */
+  @media (max-height: 36rem) and (max-width: 35.99rem) {
+    .song.edit {
+      overflow: auto;
+    }
+
+    .edit .canvas {
+      flex-basis: 7rem;
+    }
+
+    .edit .side,
+    .edit .panel {
+      flex: none;
+      overflow: visible;
+    }
+
+    .edit > :global([role='tablist']) {
+      position: sticky;
+      bottom: 0;
+      margin-top: auto;
+    }
+  }
+
+  /* A phone on its side: the waveform and the controls next to each other. */
+  @media (max-height: 30rem) and (min-width: 36rem) {
+    .practice .main {
+      display: grid;
+      grid-template-rows: auto auto auto 1fr;
+      grid-template-columns: 1.1fr minmax(20rem, 1fr);
+    }
+
+    .practice .head,
+    .practice .alerts {
+      grid-column: 1 / -1;
+    }
+
+    .practice .controls {
+      grid-row: 3 / span 2;
+      grid-column: 2;
+      padding-block: 0;
+    }
+
+    .song.edit:not([hidden]) {
+      display: grid;
+      grid-template-rows: minmax(0, 1fr) auto;
+      grid-template-columns: 1fr 1fr;
+    }
+
+    .edit .main {
+      overflow: auto;
+    }
+
+    .edit > :global([role='tablist']) {
+      grid-column: 1 / -1;
+    }
+
+    .canvas {
+      flex-basis: 7rem;
+    }
+  }
+
+  /* ── With more room: songs, practice and tools next to each other ──────────────────────── */
+
+  .wide {
+    flex-direction: row;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .wide .library {
+    --panel: var(--surface);
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    width: 17rem;
+    background: var(--surface);
+  }
+
+  .wide .songs {
+    padding: 0 0.75rem;
+  }
+
+  .wide .open {
+    order: 0;
+    padding: 0 0.75rem 0.75rem;
+  }
+
+  .wide .button {
+    min-height: 3rem;
+  }
+
+  .wide .work {
+    flex: 1;
+  }
+
+  .wide .song {
+    flex-direction: row;
+  }
+
+  .wide .main {
+    flex: 1;
+    overflow: auto;
+    padding: 0.5rem 0.75rem;
+  }
+
+  .wide .side {
+    --panel: var(--surface);
+    flex: none;
+    width: 21rem;
+    padding: 0.75rem 0 0;
+    background: var(--surface);
+  }
+
+  .wide .side > :global([role='tablist']) {
+    margin: 0 1rem;
+  }
+
+  .wide .panel {
+    padding: 1rem 1rem;
+  }
+
+  .wide #panel-export {
+    padding-bottom: 0;
+  }
+
+  .wide .readout {
+    display: flex;
+  }
+
+  .wide .wave {
+    display: flex;
+    flex: 1;
+    gap: 0.5rem;
+    padding: 0 1.25rem;
+  }
+
+  .wide .canvas {
+    flex-basis: 9rem;
+  }
+
+  .wide .tools {
+    padding: 0;
+  }
+
+  .wide .tools .choice {
+    flex: 0 1 24rem;
+  }
+
+  /* ── A new version ─────────────────────────────────────────────────────────────────────── */
 
   /* No display:none when hidden: that would remove the live region from the accessibility tree.
      Empty and unstyled, it takes no space. */
@@ -1589,7 +2136,7 @@
     gap: 1rem;
     align-items: center;
     justify-content: center;
-    padding: 0.75rem 1rem;
+    padding: max(0.75rem, env(safe-area-inset-top)) 1rem 0.75rem;
     background: var(--accent);
     color: var(--on-accent);
   }

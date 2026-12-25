@@ -1,6 +1,6 @@
 import { expect, test, type Download, type Page } from '@playwright/test'
 import { parseMidi } from 'midi-file'
-import { grooveWav, openGroove } from './helpers'
+import { exportChoice, grooveWav, openGroove, show } from './helpers'
 
 /** Exports (SPEC §4.6) in the production build: what the files hold, and how they are saved. */
 
@@ -57,8 +57,9 @@ test('an MP3 of the loop at practice speed matches the WAV to the sample', async
   await withoutDialog(page)
   await page.getByRole('button', { name: 'Loop', exact: true }).click()
   for (let i = 0; i < 5; i++) await page.getByRole('button', { name: '5% slower' }).click()
+  await show(page, 'Export')
   await expect(page.getByRole('checkbox', { name: 'At 75% speed' })).toBeChecked()
-  await field(page, 'Range').selectOption('loop')
+  await exportChoice(page, /^Loop/).check()
   await field(page, 'Start with').selectOption('1')
   const wav = await exported(page)
   expect(wav.name).toBe('groove – click mix – loop – 75%.wav')
@@ -66,7 +67,7 @@ test('an MP3 of the loop at practice speed matches the WAV to the sample', async
   const frames = (wav.bytes.length - 44) / 4
   expect(frames / 44_100).toBeCloseTo((20 * 60) / 126 / 0.75, 1)
 
-  await field(page, 'Format').selectOption('mp3')
+  await exportChoice(page, 'MP3').check()
   const mp3 = await exported(page)
   expect(mp3.name).toBe('groove – click mix – loop – 75%.mp3')
   expect(mp3.bytes.length / (frames / 44_100)).toBeCloseTo(320_000 / 8, -4)
@@ -76,7 +77,8 @@ test('an MP3 of the loop at practice speed matches the WAV to the sample', async
   expect(result.difference).toBeLessThan(0.1)
 
   // At another rate: the same length in seconds.
-  await field(page, 'Format').selectOption('wav24')
+  await exportChoice(page, 'WAV').check()
+  await field(page, 'Quality').selectOption('24-bit')
   await field(page, 'Sample rate').selectOption('48000')
   const at48 = await exported(page)
   expect(at48.bytes.readUInt32LE(24)).toBe(48_000)
@@ -89,9 +91,12 @@ test('exports the click as MIDI and the beats as CSV and labels, at one tempo', 
   await page.goto('/')
   await openGroove(page, grooveWav(120))
   await withoutDialog(page)
+  await show(page, 'Edit', 'Tempo')
   await page.getByRole('radio', { name: 'Fixed grid' }).check()
-  await field(page, 'Format').selectOption('csv')
-  await expect(field(page, 'Content')).toHaveCount(0)
+  await show(page, 'Export')
+  await expect(page.getByRole('group', { name: 'Content' })).toBeVisible()
+  await exportChoice(page, 'More').check()
+  await expect(page.getByRole('group', { name: 'Content' })).toHaveCount(0)
   const csv = await exported(page)
   expect(csv.name).toBe('groove – beats.csv')
   const [head, ...rows] = csv.bytes.toString('utf8').trim().split('\n')
@@ -99,12 +104,12 @@ test('exports the click as MIDI and the beats as CSV and labels, at one tempo', 
   const times = rows.map((row) => Number(row.split(',')[0]))
   expect(rows.length).toBeGreaterThan(40)
 
-  await field(page, 'Format').selectOption('audacity')
+  await field(page, 'File').selectOption('audacity')
   const labels = await exported(page)
   expect(labels.name).toBe('groove – labels.txt')
   expect(labels.bytes.toString('utf8').trim().split('\n').length).toBe(rows.length)
 
-  await field(page, 'Format').selectOption('midi')
+  await exportChoice(page, 'MIDI').check()
   const midi = await exported(page)
   expect(midi.name).toBe('groove – click.mid')
   const { header, tracks } = parseMidi(midi.bytes)
@@ -145,6 +150,7 @@ test('asks where to save first, and exports nothing if that is cancelled', async
   await page.goto('/')
   const { buffer } = await openGroove(page)
   await mockDialog(page, 'cancel')
+  await show(page, 'Export')
   await exportButton(page).click()
   await expect.poll(async () => (await saveLog(page))!.length).toBe(1)
   await expect(exportButton(page)).toHaveAttribute('aria-disabled', 'false')
@@ -181,6 +187,7 @@ test('Cancel works while the file is being written, and never touches the next s
       }),
     })
   })
+  await show(page, 'Export')
   await exportButton(page).click()
   await expect.poll(async () => (await saveLog(page))!.at(-1)).toBe('write')
   await page.getByRole('button', { name: 'Cancel' }).click()
@@ -192,6 +199,7 @@ test('Cancel works while the file is being written, and never touches the next s
   await expect.poll(async () => (await saveLog(page))!.at(-1)).toBe('write')
   await openGroove(page, grooveWav(100))
   await expect(page.locator('.readout')).toContainText(/(99|100)\.\d BPM/)
+  await show(page, 'Export')
   await expect(page.getByRole('progressbar', { name: 'Export progress' })).toHaveCount(0)
   await expect(page.getByText(/failed: the song was closed\./)).toBeVisible()
 })
@@ -204,6 +212,7 @@ test.describe('while an export runs', () => {
     await page.goto('/')
     await openGroove(page)
     await mockDialog(page, 'file')
+    await show(page, 'Export')
     await exportButton(page).click()
     await expect(page.getByRole('progressbar', { name: 'Export progress' })).toBeVisible()
   })

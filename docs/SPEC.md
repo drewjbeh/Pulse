@@ -1,11 +1,12 @@
 # Pulse — Technical Specification
 
-**Status:** v0.21 · 2026-12-25 · ready for implementation; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
+**Status:** v0.22 · 2026-12-25 · ready for implementation; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
 **Scope:** Offline smart metronome for practicing musicians. It detects tempo, beats and downbeats in an audio file, builds a click track that follows them, lets you practice with it (loop, slow down, count-in), and exports the click alone or mixed with the original audio.
 
 > Items tagged **[D#]** are confirmed decisions; **[Q#]** are still open. See §12.
 
 ### Changelog
+- **v0.22:** Interface (M6b, §8). Songs, practice, edit and export are views of their own instead of one long page, next to each other where there is room; a stage view shows the beat in large. The loop's ends can be dragged in the waveform (FR-P1). The screen stays on while a song plays. The export panel says how long and large the file will be. Fonts (Barlow) are bundled.
 - **v0.21:** Full export (M5, §4.6, §6.5). MP3 (**D10 decided:** wasm-media-encoders), 24-bit WAV, sample rates, the loop as range, count-in, practice speed, MIDI, CSV and Audacity labels. One file per export: the *extras* are formats of their own, with the same range, speed and count-in, so a MIDI file lines up with the audio (§7). Every export is placed by the code of practice playback and equals it to the sample. A look-ahead limiter at −1 dBFS replaces scaling the whole file down (FR-X6). Slowed-down exports are stretched in up to four workers whose segments join bit for bit (FR-X5): 3.6 s instead of 14.3 s for four minutes at 50% on the desktop; 12.7 s on the Pixel, saving included (NFR-4: 15 s). The save dialog comes before rendering, because browsers show one only shortly after a click (FR-X7). The default volumes are now music −3 dB, click 0 dB (FR-E2).
 - **v0.20:** Practice playback (M4, §4.4, §6.5). The music, the click, the loop and the count-in play in one AudioWorklet; a new speed, loop or position takes over without a gap, because a second stretcher is primed while the first plays on. At 100% the song plays unprocessed. The loop the user chose is kept as chosen and snapped to the bars anew after every edit (FR-P1, §7). With a count-in, playback starts on a bar (FR-P3). Rubber Band's early onsets (−7 ms at 50% on synthetic drums) are **not** corrected: on six real songs the median was 0–2 ms, so a correction would add an error. On the Pixel: no underruns while playing at 50–125% (one is possible in the first seconds after opening a song, §11), and a 15-minute song stays within NFR-6.
 - **v0.19:** Changes from the Pixel check of saved songs. A song is saved a quarter of a second after the first unsaved change, so a run of quick edits can't put the save off (FR-S1). In the APK a picked file is read once into Pulse's own memory: another app's document costs about 50 ms per read, 50 s for a 15-minute WAV. Re-analysis uses Pulse's copy of the audio, so the file may be deleted. The storage display counts the audio copies and the device's free space, which WebView leaves out (FR-S3). The engine is warmed up on the home screen only when there are no saved songs, to keep reopening a long song within NFR-6. Back in the APK closes the song instead of the app.
@@ -126,7 +127,7 @@
 - **FR-E7** Undo and redo (command stack, at least 100 steps).
 
 ### 4.4 Practice
-- **FR-P1** **Loop:** select a region and loop playback seamlessly, click included. The loop snaps to bars (to beats where there are none, FR-A7), one at least. Without a selection it takes the last loop, or 4 bars from the playhead; "4 bars from here" moves it without a pointer. While the loop is on, playback stays in it: a position outside moves to its start. Turned off, it is remembered.
+- **FR-P1** **Loop:** select a region and loop playback seamlessly, click included. The loop snaps to bars (to beats where there are none, FR-A7), one at least. Without a selection it takes the last loop, or 4 bars from the playhead; "4 bars from here" moves it without a pointer. Its ends are handles in the waveform: dragged, they snap when released. A loop too short to grab is zoomed in on when it is set. While the loop is on, playback stays in it: a position outside moves to its start. Turned off, it is remembered.
 - **FR-P2** **Slow down:** playback speed from 50% to 125% in 5% steps, also while playing, **pitch preserved**, using a time-stretch engine running in an AudioWorklet.
   - The **click is never time-stretched**, because stretching smears its transient. Clicks are re-scheduled at the scaled beat times (`t / speed`), so they stay crisp.
 - **FR-P3** **Count-in:** 0, 1 or 2 bars of click before playback starts, at the current speed and in the loop's meter. With a beats-only meter it is 0, 4 or 8 beats (FR-A7).
@@ -379,19 +380,20 @@ interface ExportSettings {
 }
 ```
 
-## 8. UI (sketch)
+## 8. UI
 
-1. **Home:** "Open file" or drop zone, and the session list.
-2. **Analyze:** progress bar, cancel.
-3. **Main screen (editor and practice):**
-   - Waveform with a bar ruler, beat markers and the loop region.
-   - Transport: play, loop on/off, speed slider, count-in.
-   - Tempo panel: BPM with ×½ and ×2 chips, Fixed/Follow toggle with the suggestion shown, meter, offset nudge.
-   - Edit mode toggle: beat drag, add or delete, section split.
-   - Click panel: sound, **downbeat accent switch**, levels, subdivision.
-4. **Export panel:** format, content, quality, range, count-in, speed, then Save or Share.
+Chosen by the user from three drafts on 2026-12-25: *Console* for the app, *Stage* as its full-screen view. Dark, large touch targets: buttons at least 56 px for practice, 44 px elsewhere, and sliders 44 px.
 
-Mobile-first layout, dark theme, large touch targets for use at the drum kit.
+- **Phone:** one view at a time.
+  1. **Songs:** the saved songs with their tempo, "Open audio file" at the bottom, the system check behind an icon.
+  2. **Practice** (where a song opens): tempo at the current speed, bar and time; the waveform with the loop and its handles; one lamp per beat of the bar; loop, play, count-in, speed, and the two volumes. A button leads to the click sound (sound, subdivision, accent), another to the stage view.
+  3. **Edit:** the waveform with what a touch does (playhead, edit beats, select range), and the tools in five parts: tempo, bars, beats, sections, analysis.
+  4. **Export:** content, format, range and settings, with the length and size the file will have.
+- **With more room** (from 960 × 480 px) the songs, practice, and Edit, Export or Sound show next to each other. A phone on its side shows the waveform and the controls next to each other.
+- **Stage view:** the number of the beat as large as the screen allows (the count-in in the accent color), bar, tempo, speed, play, loop and count-in, to read and hit from the drum stool. Without bars a dot blinks instead of the number.
+- The screen stays on while a song plays.
+- Back (Android) leaves what is on top first: the system check, the stage view, another view than practice, the song, the app.
+- Nothing is told by color alone; every view works by keyboard. Lamps and the beat number aren't announced to screen readers: the click says the same.
 
 ## 9. Evaluation and benchmark
 
@@ -468,6 +470,7 @@ Personal-set results are also **reported per slice** (metal, rock/indie, punk, p
 | Rubber Band (rubberband-wasm) | time-stretch (playback and practice-speed export) | GPL |
 | LAME 3.100 (wasm-media-encoders) | MP3 export (D10) | LGPL / MIT |
 | Mediabunny | demuxing and WebCodecs decoding for the streaming decode (D9) | MPL-2.0 |
+| Barlow, Barlow Condensed (Fontsource) | fonts, bundled | OFL-1.1 |
 | Capacitor | Android shell | MIT |
 | ONNX Runtime Web + model | **only if the gate fails** | MIT / per model |
 | mir_eval (Python, dev only) | scoring | MIT |

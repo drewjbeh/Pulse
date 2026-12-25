@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { openGroove, trackForeignRequests } from './helpers'
+import { exportChoice, openGroove, show, trackForeignRequests } from './helpers'
 
 /**
  * The M1 slice end to end in the production build: open a song (a synthetic 4/4 groove as a
@@ -20,8 +20,10 @@ test('opens a song, finds its beat and bars, plays it and exports the click', as
   const readout = page.locator('.readout')
   await expect(readout).toContainText(/12[56]\.\d BPM/)
   await expect(readout).toContainText('4/4')
+  await show(page, 'Edit', 'Analysis')
   await expect(page.getByText('WAV, 44.1 kHz, mono')).toBeVisible()
 
+  await show(page, 'Practice')
   await page.getByRole('button', { name: 'Play', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Stop', exact: true }).click()
@@ -30,7 +32,8 @@ test('opens a song, finds its beat and bars, plays it and exports the click', as
   await page.evaluate(() => {
     ;(window as Window & { showSaveFilePicker?: unknown }).showSaveFilePicker = undefined
   })
-  await page.getByRole('combobox', { name: 'Content' }).selectOption('click')
+  await show(page, 'Export')
+  await exportChoice(page, /^Click only/).check()
   const [download] = await Promise.all([
     page.waitForEvent('download'),
     page.getByRole('button', { name: 'Export', exact: true }).click(),
@@ -58,6 +61,7 @@ test('edits the beat map with undo and redo, and exports it as JSON', async ({ p
 
   const tempo = async () => Number((await readout.textContent())!.match(/([\d.]+) BPM/)![1])
   const before = await tempo()
+  await show(page, 'Edit', 'Tempo')
   await page.getByRole('button', { name: '×2', exact: true }).click()
   await expect.poll(tempo).toBeCloseTo(before * 2, 0)
   await page.getByRole('button', { name: 'Undo', exact: true }).click()
@@ -67,14 +71,17 @@ test('edits the beat map with undo and redo, and exports it as JSON', async ({ p
   await page.keyboard.press('ControlOrMeta+z')
   await expect.poll(tempo).toBeCloseTo(before, 0)
 
+  await show(page, 'Edit', 'Bars')
   await page.getByRole('combobox', { name: 'Meter', exact: true }).selectOption('3/4')
   await expect(readout).toContainText('3/4')
+  await show(page, 'Edit', 'Tempo')
   await page.getByRole('button', { name: '+10 ms' }).click()
   await expect(page.getByText('Offset +10 ms')).toBeVisible()
 
   await page.evaluate(() => {
     ;(window as Window & { showSaveFilePicker?: unknown }).showSaveFilePicker = undefined
   })
+  await show(page, 'Export')
   const [download] = await Promise.all([
     page.waitForEvent('download'),
     page.getByRole('button', { name: 'Export beats (JSON)' }).click(),
@@ -109,6 +116,7 @@ test('re-analyzes with a tempo hint, as one undo step', async ({ page }) => {
   const tempo = async () => Number((await readout.textContent())!.match(/([\d.]+) BPM/)![1])
   const before = await tempo()
 
+  await show(page, 'Edit', 'Analysis')
   await page.getByRole('checkbox', { name: 'Tempo hint' }).check()
   await page
     .getByRole('spinbutton', { name: 'Tempo hint in BPM' })
@@ -130,7 +138,9 @@ test('a touch moves the playhead unless Edit beats is on; sections shift on thei
 }) => {
   await page.goto('/')
   await openGroove(page)
+  await show(page, 'Edit', 'Tempo')
   await page.getByRole('radio', { name: /^Follow/ }).check()
+  await show(page, 'Edit', 'Beats')
   const canvas = page.locator('canvas')
   const box = (await canvas.boundingBox())!
   const deleteBeat = page.getByRole('button', { name: 'Delete beat' })
@@ -147,12 +157,14 @@ test('a touch moves the playhead unless Edit beats is on; sections shift on thei
   await page.getByRole('radio', { name: 'Playhead' }).check()
   await expect(deleteBeat).toBeDisabled()
 
+  await show(page, 'Edit', 'Sections')
   await page.getByRole('button', { name: 'Split at playhead' }).click()
   await page.getByRole('button', { name: 'Section 2: downbeat one beat later' }).click()
   await expect(page.getByRole('button', { name: 'Undo', exact: true })).toHaveAttribute(
     'title',
     'Undo Section 2 downbeat later',
   )
+  await show(page, 'Edit', 'Tempo')
   await page.getByRole('radio', { name: /^Fixed grid/ }).check()
   await expect(page.getByRole('radio', { name: 'Edit beats' })).toBeDisabled()
 })

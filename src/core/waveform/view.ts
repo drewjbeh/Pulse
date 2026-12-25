@@ -104,10 +104,11 @@ export function tickStep(secPerPx: number, minPx = 70): number {
 
 export function formatTime(t: number, step = 1): string {
   const sign = t < 0 ? '−' : ''
-  const abs = Math.abs(t)
+  const digits = step < 1 ? (step < 0.5 ? 2 : 1) : 0
+  // Rounded before it is split up: 59.7 s are 1:00, not 0:60.
+  const abs = Number(Math.abs(t).toFixed(digits))
   const minutes = Math.floor(abs / 60)
   const seconds = abs - minutes * 60
-  const digits = step < 1 ? (step < 0.5 ? 2 : 1) : 0
   const text = seconds.toFixed(digits).padStart(digits ? digits + 3 : 2, '0')
   return `${sign}${minutes}:${text}`
 }

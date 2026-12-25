@@ -2,6 +2,7 @@ import { median } from '../audio/alignment'
 import { sectionAt } from '../beatmap/edit'
 import type { BeatMap, Meter, PracticeSettings } from '../beatmap/types'
 import type { ClickEvent, PlayedBeat } from '../click/events'
+import { countInNumbers } from './now'
 import type { LoopFrames } from './timeline'
 
 /**
@@ -111,6 +112,8 @@ export interface StartPlan {
   from: number
   /** May start before `from`, and before 0. */
   countIn: ClickEvent[]
+  /** What to count with each of these clicks. */
+  numbers: number[]
 }
 
 /** The usual time between beats over `count` beats from this one on (or up to it, at the end). */
@@ -138,6 +141,7 @@ export function startPlan(
   return {
     from,
     countIn: beats.map((beat) => ({ t: beat.t, kind: clickKind(beat, accentDownbeat) })),
+    numbers: countInNumbers(beats),
   }
 }
 

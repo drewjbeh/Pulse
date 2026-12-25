@@ -8,3 +8,5 @@ export interface ReanalyzeOptions {
   /** Keep beats the user edited (FR-E6). */
   keepEdits: boolean
 }
+
+export type EditPart = 'tempo' | 'bars' | 'beats' | 'sections' | 'analysis'

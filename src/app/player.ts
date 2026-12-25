@@ -5,8 +5,15 @@ import type { ClickLevels } from '../core/click/render'
 import { clickSamples } from '../core/click/sounds'
 import type { DecodedSong } from '../core/decode/sink'
 import { packClicks } from '../core/practice/clicks'
+import { countedAt } from '../core/practice/now'
 import { loopFrames, type LoopRegion, type StartPlan } from '../core/practice/loop'
-import { sourceAt, startInLoop, withRun, type Timeline } from '../core/practice/timeline'
+import {
+  sourceAt,
+  startInLoop,
+  unrolledAt,
+  withRun,
+  type Timeline,
+} from '../core/practice/timeline'
 import practiceUrl from '../playback/practice.worklet.ts?worker&url'
 import { PRACTICE_PROCESSOR, type PracticeMessage, type PracticeReply } from '../playback/protocol'
 import { heardTime } from './clock'
@@ -63,6 +70,9 @@ export class Player {
   private started = false
   /** The start is from pressing Play, maybe with a count-in, rather than from a seek. */
   private fromPlay = false
+  /** The count-in of the last play: the song's frames at which it clicks, in order. */
+  private countIn: Float64Array | null = null
+  private lastCounted = 0
   /** Counts requests to the worklet; reports about ones before `since` are out of date. */
   private request = 0
   private since = 0
@@ -176,6 +186,29 @@ export class Player {
     return !this.runs.some((timeline) => timeline.start <= heard)
   }
 
+  /** How many clicks of the count-in have sounded; null without one, and once it is over. */
+  get counted(): number | null {
+    const { countIn } = this
+    if (!this.started || !this.fromPlay || !countIn) return null
+    const run = this.runs[0]
+    if (!run) return 0
+    const { sampleRate } = this.context
+    // Before the music the count runs up to it; over a long intro it goes with the music.
+    const { waiting } = this
+    const at = waiting
+      ? unrolledAt(run, heardTime(this.context) * sampleRate)
+      : this.position * sampleRate
+    const counted = countedAt(countIn, at)
+    // Over, for good: a loop may go back before clicks that don't sound again.
+    const last = countIn[this.lastCounted - 1] ?? -Infinity
+    if (counted === null || at < last - sampleRate / 4) {
+      this.countIn = null
+      return null
+    }
+    this.lastCounted = Math.max(this.lastCounted, counted)
+    return counted || waiting ? counted : null // the song's own beats until the count begins
+  }
+
   setVolumes(musicDb: number, clickDb: number) {
     const now = this.context.currentTime
     this.musicGain.gain.setTargetAtTime(gain(musicDb), now, GLIDE_SEC / 3)
@@ -230,7 +263,9 @@ export class Player {
   }
 
   /** Starts where `plan` says for the current position, with its count-in. */
-  async play(plan: (position: number) => StartPlan = (from) => ({ from, countIn: [] })) {
+  async play(
+    plan: (position: number) => StartPlan = (from) => ({ from, countIn: [], numbers: [] }),
+  ) {
     this.stop()
     const { turn } = this
     const stale = () => turn !== this.turn || this.closed // stopped, or played again, meanwhile
@@ -253,12 +288,15 @@ export class Player {
     this.started = true
     this.fromPlay = true
     this.since = ++this.request
+    const clicks = countIn.length ? packClicks(countIn, sampleRate) : null
+    this.countIn = clicks && clicks.frames.slice()
+    this.lastCounted = 0
     this.send({
       type: 'play',
       id: this.request,
       from: Math.round(from * sampleRate),
       ...this.settings,
-      ...(countIn.length && { countIn: packClicks(countIn, sampleRate) }),
+      ...(clicks && { countIn: clicks }),
     })
   }
 

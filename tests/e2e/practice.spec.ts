@@ -3,7 +3,7 @@ import { calibrated, measureAlignment } from '../../src/core/audio/alignment'
 import { renderDrumTrack } from '../../src/core/audio/synth'
 import type { Timeline } from '../../src/core/practice/timeline'
 import type { PracticeMessage, PracticeReply } from '../../src/playback/protocol'
-import { openGroove } from './helpers'
+import { openGroove, show } from './helpers'
 
 /**
  * Practice playback (SPEC §4.4) in the production build: the shipped worklet rendered offline
@@ -211,7 +211,7 @@ test('loops, slows down and counts in', async ({ page }) => {
   await button(page, '5% slower').click()
   await page.keyboard.press(',')
   await expect(page.locator('.speed output')).toHaveText('90%')
-  await expect(page.locator('.readout')).toContainText(/113\.\d BPM at 90%/)
+  await expect(page.locator('.readout')).toContainText(/113\.\d BPM\s+90% of 12[56]\.\d BPM/)
 
   await button(page, 'Play').click()
   await expect(button(page, 'Stop')).toBeVisible()
@@ -246,27 +246,27 @@ test('loops the selection, and wraps around', async ({ page }) => {
   await hook(page)
   await page.goto('/')
   await openGroove(page)
-  await page.getByRole('radio', { name: 'Select range' }).check()
-  const waveform = page.locator('canvas')
-  await waveform.scrollIntoViewIfNeeded()
-  const box = (await waveform.boundingBox())!
-  const y = box.y + box.height / 2
-  await page.mouse.move(box.x + box.width * 0.5, y)
-  await page.mouse.down()
-  await page.mouse.move(box.x + box.width * 0.53, y, { steps: 4 })
-  await page.mouse.up()
-  await button(page, 'Loop selection').click()
+  const loopABar = async () => {
+    await show(page, 'Edit')
+    await page.getByRole('radio', { name: 'Select range' }).check()
+    await button(page, 'Whole song').click()
+    const box = (await page.locator('canvas').boundingBox())!
+    const y = box.y + box.height / 2
+    await page.mouse.move(box.x + box.width * 0.5, y)
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width * 0.53, y, { steps: 4 })
+    await page.mouse.up()
+    await button(page, 'Loop selection').click()
+    await show(page, 'Practice')
+  }
+  await loopABar()
   await expect(page.getByText(/^\s*Loop 0:1\S+\s+\(1 bar\)\s*$/)).toBeVisible()
 
   // The loop can also be moved without a pointer, and back.
   await button(page, '4 bars from here').focus()
   await page.keyboard.press('Enter')
   await expect(page.getByText(/^\s*Loop 0:0\S+\s+\(4 bars\)\s*$/)).toBeVisible()
-  await page.mouse.move(box.x + box.width * 0.5, y)
-  await page.mouse.down()
-  await page.mouse.move(box.x + box.width * 0.53, y, { steps: 4 })
-  await page.mouse.up()
-  await button(page, 'Loop selection').click()
+  await loopABar()
 
   await button(page, 'Play').click()
   await expect(button(page, 'Stop')).toBeVisible()
@@ -305,8 +305,10 @@ test('quick speed changes, a seek and a re-analysis keep their place', async ({ 
   const { width, height } = (await waveform.boundingBox())!
   await waveform.click({ position: { x: width * 0.75, y: height / 2 } })
   await expect.poll(() => playhead(page)).toBeGreaterThan(18.2)
+  await show(page, 'Edit', 'Analysis')
   await button(page, 'Re-analyze').click()
   await expect(page.getByText(/Re-analyzed with/)).toBeVisible({ timeout: 60_000 })
+  await show(page, 'Practice')
   await button(page, 'Play').click()
   await expect(button(page, 'Stop')).toBeVisible()
   const types = await page.evaluate(() =>

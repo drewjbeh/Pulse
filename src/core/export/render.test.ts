@@ -15,6 +15,7 @@ import { Stretcher } from '../practice/stretcher'
 import { CEILING, type Stereo } from './limiter'
 import { encodeMp3, predictTail } from './mp3'
 import {
+  exportBytes,
   exportRate,
   exportSpeed,
   forRepeat,
@@ -195,6 +196,13 @@ describe('planExport', () => {
 })
 
 describe('settings', () => {
+  it('knows the size of a file before it is made', () => {
+    expect(exportBytes({ format: 'wav16', mp3Kbps: 320 }, 10, 44_100)).toBe(44 + 441_000 * 4)
+    expect(exportBytes({ format: 'wav24', mp3Kbps: 320 }, 10, 48_000)).toBe(44 + 480_000 * 6)
+    expect(exportBytes({ format: 'mp3', mp3Kbps: 192 }, 10, 44_100)).toBe(240_000)
+    expect(exportBytes({ format: 'csv', mp3Kbps: 192 }, 10, 44_100)).toBeNull()
+  })
+
   it('picks a rate that MP3 has', () => {
     const rate = (format: 'mp3' | 'wav16', song: number, sampleRate: 'source' | 48000 = 'source') =>
       exportRate({ format, sampleRate }, song)

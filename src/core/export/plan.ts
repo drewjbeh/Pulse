@@ -181,6 +181,18 @@ export function exportRate(
   return songRate % 11_025 === 0 ? 44_100 : 48_000
 }
 
+/** The size of the file in bytes, near enough to show before it is made. */
+export function exportBytes(
+  { format, mp3Kbps }: Pick<ExportSettings, 'format' | 'mp3Kbps'>,
+  seconds: number,
+  fileRate: number,
+): number | null {
+  if (format === 'mp3') return (seconds * mp3Kbps * 1000) / 8
+  if (format === 'wav16' || format === 'wav24')
+    return 44 + Math.round(seconds * fileRate) * 2 * (format === 'wav16' ? 2 : 3)
+  return null
+}
+
 /** Whether the export is slowed down (or sped up) like the practice. */
 export const exportSpeed = (applySpeed: ExportSettings['applySpeed'], speed: number) =>
   (applySpeed ?? speed < 1) ? speed : 1

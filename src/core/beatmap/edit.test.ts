@@ -126,6 +126,8 @@ describe('shiftDownbeat', () => {
   it('moves beat 1 one beat later or earlier', () => {
     expect(bars(shiftDownbeat(song(5), 1))).toEqual([4, 1, 2, 3, 4])
     expect(bars(shiftDownbeat(song(5), -1))).toEqual([2, 3, 4, 1, 2])
+    // The user knows where beat 1 is.
+    expect(shiftDownbeat({ ...song(5), phaseConfidence: 0.2 }, 1).phaseConfidence).toBe(1)
   })
 
   it('in a range only', () => {

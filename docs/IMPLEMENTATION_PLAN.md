@@ -205,13 +205,15 @@ Open: your own hands-on pass, then gate B.
 
 Every milestone so far added its controls to one long page. This one designs the app as a whole, before the last hardening.
 
-- **Mockups first:** the user picks a direction for the practice screen before any code changes. Drafts from 2026-12-25: A *Console* (waveform and all practice controls, tabs for Edit and Export), B *Stage* (a huge beat number and buttons, readable from the drum stool), C *Bar chart* (the song as rows of bars; drag over bars to loop them).
+- **Mockups first:** the user picks a direction for the practice screen before any code changes. **Chosen: A with B as a full-screen view** (SPEC §8). Drafts from 2026-12-25: A *Console* (waveform and all practice controls, tabs for Edit and Export), B *Stage* (a huge beat number and buttons, readable from the drum stool), C *Bar chart* (the song as rows of bars; drag over bars to loop them).
 - **Screens:** songs, practice, edit, export; settings with the system check. On the desktop, song list, practice and a side panel next to each other.
 - **One visual style:** colors, type (bundled fonts, no network), spacing and components in one place; own selects, sliders and switches instead of the browser's.
 - **Usable at the kit:** the practice controls at least 56 px, everything else at least 44 px; readable from 1.5 m.
 - **Accessibility:** keyboard operation, focus order, ARIA labels, contrast 4.5:1, reduced motion.
 - **States:** empty, decoding, analyzing, errors (unsupported codec, file too long, quota).
 - **Tests:** the e2e tests move to the new structure without losing a check; the drawing stays at 120 Hz on the Pixel.
+
+**Status (2026-12-25):** built, reviewed twice, tested in Chromium and WebKit at desktop, phone, landscape and split-screen sizes. Open: the check on the Pixel (safe areas, drawing at 120 Hz, the stage view at the kit) and the user's own pass.
 
 **Exit:** the user practices, corrects and exports a song on the phone and the desktop without needing an explanation.
 

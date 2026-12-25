@@ -76,7 +76,7 @@ describe('startPlan', () => {
   const times = (events: { t: number }[]) => events.map((event) => event.t)
 
   it('starts where the playhead is, or at the loop', () => {
-    expect(plan(4.2, 0)).toEqual({ from: 4.2, countIn: [] })
+    expect(plan(4.2, 0)).toEqual({ from: 4.2, countIn: [], numbers: [] })
     expect(plan(4.2, 0, { loop: { start: 5.5, end: 7.5 } }).from).toBe(5.5)
     expect(plan(6, 0, { loop: { start: 5.5, end: 7.5 } }).from).toBe(6)
     expect(plan(7.5, 0, { loop: { start: 5.5, end: 7.5 } }).from).toBe(5.5)
@@ -104,9 +104,10 @@ describe('startPlan', () => {
   })
 
   it('counts into the first beat over the intro, its pickup included', () => {
-    const { from, countIn } = plan(0, 1)
+    const { from, countIn, numbers } = plan(0, 1)
     expect(from).toBe(0)
     // The first beat is beat 4 of its bar: the count starts on a 4.
+    expect(numbers).toEqual([4, 1, 2, 3])
     expect(countIn).toEqual([
       { t: -1, kind: 'beat' },
       { t: -0.5, kind: 'downbeat' },

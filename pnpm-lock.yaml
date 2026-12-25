@@ -23,6 +23,12 @@ importers:
       '@capacitor/share':
         specifier: ^9.0.2
         version: 9.0.2(@capacitor/core@9.1.0)
+      '@fontsource/barlow':
+        specifier: 5.2.7
+        version: 5.2.7
+      '@fontsource/barlow-condensed':
+        specifier: 5.2.4
+        version: 5.2.4
       '@mediabunny/mp3-encoder':
         specifier: 1.66.5
         version: 1.66.5(mediabunny@1.66.5)
@@ -703,6 +709,12 @@ packages:
   '@eslint/plugin-kit@0.7.3':
     resolution: {integrity: sha512-IkO+/KEUvwbVpiURZg+P7zF74z5Jxe0UgJxVni+RtoHQ6IZieXaO02kmadomap/q+l6bc/jdPGGqTjhuZnuz1Q==}
     engines: {node: ^20.19.0 || ^22.13.0 || >=24}
+
+  '@fontsource/barlow-condensed@5.2.4':
+    resolution: {integrity: sha512-94ZhagJU5wJJjV1pWmuOWctCF9inmO3cCeXd86V0tUg2c15dZzapLmb94mRlGSnQ75b2sxeIyzAkxamxI3srcw==}
+
+  '@fontsource/barlow@5.2.7':
+    resolution: {integrity: sha512-FIKxh15lPAJXEOI7FvBIIk/wKsiWpxodQyyBln7TSZdR5yCqcTFLtieA+3WI2YxiFjqXDQlrhZByWftg7UnkYg==}
 
   '@humanfs/core@0.19.2':
     resolution: {integrity: sha512-UhXNm+CFMWcbChXywFwkmhqjs3PRCmcSa/hfBgLIb7oQ5HNb1wS0icWsGtSAUNgefHeI+eBrA8I1fxmbHsGdvA==}
@@ -4009,6 +4021,10 @@ snapshots:
     dependencies:
       '@eslint/core': 1.2.1
       levn: 0.4.1
+
+  '@fontsource/barlow-condensed@5.2.4': {}
+
+  '@fontsource/barlow@5.2.7': {}
 
   '@humanfs/core@0.19.2':
     dependencies:
