@@ -26,6 +26,7 @@
     "android:run": "pnpm android:build && pnpm android:install && bash -c 'source scripts/env.sh && adb shell monkey -p app.pulse.metronome -c android.intent.category.LAUNCHER 1'",
     "bench:build": "node bench/build.mjs",
     "bench:run": "node bench/build.mjs && node bench/dist/run.js",
+    "bench:personal": "node bench/build.mjs && node bench/dist/personal.js && bench/.venv/bin/python -I bench/score_personal.py",
     "bench:score": "bench/.venv/bin/python bench/score.py"
   },
   "devDependencies": {

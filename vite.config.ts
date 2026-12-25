@@ -75,7 +75,7 @@ export default defineConfig({
   },
   worker: { format: 'es' },
   test: {
-    include: ['src/**/*.test.ts'],
+    include: ['src/**/*.test.ts', 'bench/src/**/*.test.ts'],
     environment: 'node',
   },
 })

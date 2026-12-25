@@ -11,7 +11,7 @@ import {
 import { logMelSpectrogram, MEL_BANDS, MEL_RATE } from '../../src/core/analysis/beatthis/melspec'
 import { ANALYSIS_SAMPLE_RATE } from '../../src/core/analysis/engine'
 import { resample } from '../../src/core/audio/resample'
-import type { BeatEngine } from '../../src/core/analysis/engine'
+import type { BeatEngine, RawBeats } from '../../src/core/analysis/engine'
 import { buildBeatMap } from '../../src/core/analysis/post/build'
 import {
   EssentiaEngine,
@@ -98,7 +98,10 @@ export interface TrackResult {
 
 const round = (values: number[]) => values.map((t) => Math.round(t * 1e5) / 1e5)
 
-export async function analyzeTrack(job: TrackJob): Promise<TrackResult> {
+/** Decodes and analyzes one WAV as the app does; `analyzeTrack` keeps the numbers to score. */
+export async function analyzeAudio(
+  job: Pick<TrackJob, 'id' | 'dataset' | 'audio' | 'method' | 'retrack'>,
+) {
   if (!essentia && !job.method.startsWith('beatthis-')) {
     const umd = require('essentia.js') as EssentiaUmd
     wasm = umd.EssentiaWASM
@@ -130,7 +133,7 @@ export async function analyzeTrack(job: TrackJob): Promise<TrackResult> {
   // Beat This!'s logits are cached per track (bench/results/cache), so post-processing changes
   // re-run without the model.
   const cache = join(root, 'bench/results/cache', job.method, job.dataset, `${job.id}.f32`)
-  let raw
+  let raw: RawBeats
   if (job.method.startsWith('beatthis-') && existsSync(cache)) {
     const values = new Float32Array(new Uint8Array(readFileSync(cache)).buffer)
     const frames = values.length / 2
@@ -157,6 +160,12 @@ export async function analyzeTrack(job: TrackJob): Promise<TrackResult> {
     durationSec,
     retrack: job.retrack,
   })
+  return { song, durationSec, decodeMs, analyzeMs, raw, beatMap, timings, level }
+}
+
+export async function analyzeTrack(job: TrackJob): Promise<TrackResult> {
+  const { song, durationSec, decodeMs, analyzeMs, raw, beatMap, timings, level } =
+    await analyzeAudio(job)
   const follow = playedBeats(beatMap, 'follow')
   return {
     id: job.id,
