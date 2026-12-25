@@ -186,7 +186,7 @@ Open: your own hands-on pass, then gate B.
   - export ≡ playback check (the offline render of a section matches the worklet output within tolerance);
   - NFR-4 timings on the Pixel.
 
-**Status 2026-12-25:** built (SPEC v0.21); the Pixel check is open. ✅ `core/export/`: `plan.ts` (range, count-in, speed: one timeline for audio and data), `render.ts`, `limiter.ts`, `segments.ts` (stretching in several workers, joined bit for bit), `mp3.ts`, `midi.ts`, `markers.ts`. ✅ Panel with progress and Cancel (`app/ExportPanel.svelte`), save dialog before rendering. ✅ Tests: export ≡ playback to 1e-6 at 50, 75, 100 and 125%; MP3 ≡ WAV aligned to the sample in Chromium and WebKit; MIDI read back with `midi-file`. ✅ Reviewed; 17 findings fixed (loop seam at other speeds and rates, hop pattern at other sample rates, MIDI loop end and tempo map, Cancel and song changes during an export). ✅ Desktop, 4-minute stereo song: WAV 0.4 s (NFR-4: 3 s), MP3 320 kbps 2.6 s, WAV at 50% 3.6 s. **Open on the Pixel:** NFR-4 at 100% and 50%, how many workers help, memory with a 15-minute song (NFR-6), share sheet with the new formats, playing during an export.
+**Status 2026-12-25:** built (SPEC v0.21); the Pixel check is open. ✅ `core/export/`: `plan.ts` (range, count-in, speed: one timeline for audio and data), `render.ts`, `limiter.ts`, `segments.ts` (stretching in several workers, joined bit for bit), `mp3.ts`, `midi.ts`, `markers.ts`. ✅ Panel with progress and Cancel (`app/ExportPanel.svelte`), save dialog before rendering. ✅ Tests: export ≡ playback to 1e-6 at 50, 75, 100 and 125%; MP3 ≡ WAV aligned to the sample in Chromium and WebKit; MIDI read back with `midi-file`. ✅ Reviewed; 17 findings fixed (loop seam at other speeds and rates, hop pattern at other sample rates, MIDI loop end and tempo map, Cancel and song changes during an export). ✅ Desktop, 4-minute stereo song: WAV 0.4 s (NFR-4: 3 s), MP3 320 kbps 2.6 s, WAV at 50% 3.6 s. ✅ **Pixel check 2026-12-25**, times until the share sheet: 4-minute WAV 1.7 s (NFR-4: 8 s), at 50% 12.7 s (NFR-4: 15 s), 16.8 s if the song plays meanwhile; MP3 320 kbps 6.9 s, at 50% 23 s. Saving had been slower than rendering (8.8 and 26.5 s in all), because Capacitor's bridge takes only base64: `ExportFilePlugin.java` now takes the bytes as binary messages. A 15-minute song peaks at 957 MB in the renderer and 659 MB in the app process while exporting (NFR-6: 1 200 and 1 100). No underruns while playing during an export. The share sheet opens with MIDI, CSV, labels, MP3 and WAV. All seams joined bit for bit. Not settled: how many workers help (runs with a lower reported core count took 13.5–14.0 s, but it isn't known whether the export worker saw that count).
 
 ---
 
@@ -201,7 +201,23 @@ Open: your own hands-on pass, then gate B.
 
 ---
 
-### M7 — Android integration, offline hardening, polish · **M**
+### M6b — Interface · **M**
+
+Every milestone so far added its controls to one long page. This one designs the app as a whole, before the last hardening.
+
+- **Mockups first:** the user picks a direction for the practice screen before any code changes. Drafts from 2026-12-25: A *Console* (waveform and all practice controls, tabs for Edit and Export), B *Stage* (a huge beat number and buttons, readable from the drum stool), C *Bar chart* (the song as rows of bars; drag over bars to loop them).
+- **Screens:** songs, practice, edit, export; settings with the system check. On the desktop, song list, practice and a side panel next to each other.
+- **One visual style:** colors, type (bundled fonts, no network), spacing and components in one place; own selects, sliders and switches instead of the browser's.
+- **Usable at the kit:** the practice controls at least 56 px, everything else at least 44 px; readable from 1.5 m.
+- **Accessibility:** keyboard operation, focus order, ARIA labels, contrast 4.5:1, reduced motion.
+- **States:** empty, decoding, analyzing, errors (unsupported codec, file too long, quota).
+- **Tests:** the e2e tests move to the new structure without losing a check; the drawing stays at 120 Hz on the Pixel.
+
+**Exit:** the user practices, corrects and exports a song on the phone and the desktop without needing an explanation.
+
+---
+
+### M7 — Android integration, offline hardening, release · **M**
 
 - **Android intents:** "Open with Pulse" and the share target. This needs an intent filter plus a small Capacitor plugin, either a community one or our own.
 - **Offline:**
@@ -210,7 +226,6 @@ Open: your own hands-on pass, then gate B.
   - a **Playwright test that fails on any external request**;
   - a test in airplane mode on the Pixel.
 - **Performance pass** against every NFR on the Pixel. The bench report is updated.
-- **UX polish:** dark theme, large touch targets, keyboard operation, ARIA labels, error states (unsupported codec, file too long, quota).
 - **Release:** signed release APK (sideloaded), installable PWA build, README with build and install steps.
 
 **Exit = v1 done:** every FR and NFR in the spec is checked off on desktop and the Pixel.
@@ -218,7 +233,7 @@ Open: your own hands-on pass, then gate B.
 ## 3. Order and dependencies
 
 ```
-M0 ─► M1 ─► M2 ─┬─► M3 ─► M4 ─► M5 ─► M7
+M0 ─► M1 ─► M2 ─┬─► M3 ─► M4 ─► M5 ─► M6b ─► M7
                 └─(fail)─► M2b ONNX ─┘        M6 can run alongside M4/M5 (only needs M3's data model)
 ```
 
@@ -249,7 +264,7 @@ The critical path is M0 → M1 → M2. They answer the two big unknowns (Essenti
 | Risk | Effect on the plan |
 |---|---|
 | essentia.js is old (last release 2021) and may not bundle cleanly with Vite or run in module workers | ✅ Resolved by S1: it works as a URL-loaded module worker in the browser and the APK. Its memory use on long songs is the remaining risk (M2) |
-| Time-stretch WASM quality or CPU use is not good enough on the Pixel | ✅ Resolved by S2: Rubber Band R2 sounds best and plays without dropouts with `'playback'` buffers. Open: the early start-up hiccup (M4) and practice-speed export time (M5) |
+| Time-stretch WASM quality or CPU use is not good enough on the Pixel | ✅ Resolved by S2: Rubber Band R2 sounds best and plays without dropouts with `'playback'` buffers. The early start-up hiccup (M4) and the practice-speed export time (M5) are settled |
 | SharedArrayBuffer is unavailable in the WebView | S3. Stretching in the worklet avoids the need for it |
 | Gate A fails on accuracy | Adds M2b (~1 M) before M3 |
 | Android "Open with" needs custom native code | Contained to M7. The file picker works regardless |
