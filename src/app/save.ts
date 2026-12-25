@@ -1,11 +1,11 @@
 import { Directory, Filesystem } from '@capacitor/filesystem'
 import { Share } from '@capacitor/share'
+import { canWriteBinary, writeExportFile } from '../platform/export-file'
 import { isNativeApp } from '../platform/runtime'
 
 /**
  * Saves an export (SPEC FR-X7). Desktop: the File System Access save dialog where there is one,
- * else a download. Android app: written to the app's cache in pieces (the plugin takes base64
- * strings, and one string for a whole song would be huge), then offered in the share sheet.
+ * else a download. Android app: written to the app's cache, then offered in the share sheet.
  *
  * The dialog comes before the export is rendered: browsers only show one within a few seconds of
  * a click, and rendering can take longer.
@@ -46,20 +46,31 @@ async function clearOldExports() {
       )
 }
 
+/** For an old WebView: Capacitor's plugin takes base64, and one string for a song would be huge. */
+async function writeBase64(
+  place: { path: string; directory: Directory },
+  file: Blob,
+  signal?: AbortSignal,
+) {
+  for (let at = 0; at < file.size || at === 0; at += PIECE) {
+    signal?.throwIfAborted()
+    const piece = await file.slice(at, at + PIECE).arrayBuffer()
+    const data = base64(new Uint8Array(piece))
+    if (at === 0) await Filesystem.writeFile({ ...place, data, recursive: true })
+    else await Filesystem.appendFile({ ...place, data })
+  }
+  signal?.throwIfAborted()
+}
+
 async function share(file: Blob, name: string, signal?: AbortSignal): Promise<boolean> {
   await clearOldExports()
   const directory = Directory.Cache
-  const folder = `${EXPORTS}/${Date.now()}`
+  const time = Date.now()
+  const folder = `${EXPORTS}/${time}`
   const place = { path: `${folder}/${name}`, directory }
   try {
-    for (let at = 0; at < file.size || at === 0; at += PIECE) {
-      signal?.throwIfAborted()
-      const piece = await file.slice(at, at + PIECE).arrayBuffer()
-      const data = base64(new Uint8Array(piece))
-      if (at === 0) await Filesystem.writeFile({ ...place, data, recursive: true })
-      else await Filesystem.appendFile({ ...place, data })
-    }
-    signal?.throwIfAborted()
+    if (canWriteBinary()) await writeExportFile(`${time}/${name}`, file, signal)
+    else await writeBase64(place, file, signal)
   } catch (error) {
     await Filesystem.rmdir({ path: folder, directory, recursive: true }).catch(() => {})
     throw error
