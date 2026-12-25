@@ -3,6 +3,7 @@
   import type { Range } from '../../core/beatmap/edit'
   import type { Section } from '../../core/beatmap/types'
   import type { PlayedBeat } from '../../core/click/events'
+  import type { LoopRegion } from '../../core/practice/loop'
   import { peakColumns, type Peaks } from '../../core/waveform/peaks'
   import {
     barNumbers,
@@ -40,6 +41,9 @@
     editable: boolean
     selectMode: boolean
     selection: Range | null
+    /** The practice loop, snapped to bars; `loopOn`: whether it plays. */
+    loop: LoopRegion | null
+    loopOn: boolean
     selectedBeat: number | null
     onseek: (t: number) => void
     onselectbeat: (index: number | null) => void
@@ -59,6 +63,8 @@
     editable,
     selectMode,
     selection,
+    loop,
+    loopOn,
     selectedBeat,
     onseek,
     onselectbeat,
@@ -266,6 +272,22 @@
         g.arc(x, bottom - 7, 6, 0, Math.PI * 2)
         g.fill()
       }
+    }
+
+    // The loop: a bar along the ruler with its ends marked; while it is on, the rest is dimmed.
+    if (loop) {
+      const from = xAt(view, loop.start)
+      const to = xAt(view, loop.end)
+      if (loopOn) {
+        g.fillStyle = c.bg
+        g.globalAlpha = 0.6
+        g.fillRect(0, top, Math.max(0, from), bottom - top)
+        g.fillRect(to, top, Math.max(0, width - to), bottom - top)
+        g.globalAlpha = 1
+      }
+      g.fillStyle = loopOn ? c.accent : c.muted
+      g.fillRect(from, top - 4, to - from, 4)
+      for (const x of [from, to - 2]) g.fillRect(x, top - 4, 2, bottom - top + 4)
     }
 
     // Playhead.

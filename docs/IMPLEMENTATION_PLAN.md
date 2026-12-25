@@ -152,6 +152,8 @@ Open: your own hands-on pass, then gate B.
 
 ### M4 — Practice playback engine · **M–L**
 
+**Status 2026-12-25:** built. ✅ `core/practice/` is the whole engine without Web Audio (timeline, clicks, 16-bit song reader with the loop's seam, Rubber Band, loop snapping, count-in), so its unit tests run it with the real Rubber Band; `playback/practice.worklet.ts` is a thin shell, `app/player.ts` the page's side. ✅ Speed, loop, count-in, shortcuts, saved with the song. ✅ Sync test: clicks to the sample at 50, 75, 85, 100 and 125%; music at −7 / −2 / −1 / 0 / +1 ms on synthetic drums, without drift over minutes; the shipped worklet is rendered offline in Chromium and WebKit (`tests/e2e/practice.spec.ts`). ✅ Onset offset checked on six real songs, the 80 strongest onsets of 30 s each: median +0.3 to +2.4 ms at 50%, −1.2 to +0.1 ms at 75%, so no correction. ✅ **Exit, Pixel 6 Pro:** no underruns (`playbackStats`) while playing: 50% steady, repeated starts, a loop with 16ths and a count-in, ten speed changes, a slider drag, 125%. Longest priming step 1–20 ms, never late. The early hiccup is the WebView's own, when any worklet first runs; it now mostly falls into the silence right after opening a song (SPEC §11). Memory: SPEC §6.5.
+
 - Replace playback v0 with the **AudioWorklet engine** (its architecture follows S2 and S3; SPEC §6.5):
   - one processor of our own, grown from the S2 spike's `rubberband.worklet.ts`. It stretches the music with **Rubber Band R2** at 50–125% speed, scheduled in context time;
   - the **click is synthesized in the same processor** from the BeatMap scaled by `1/speed`, on the same frame count, never stretched;

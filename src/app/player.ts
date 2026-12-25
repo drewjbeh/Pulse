@@ -1,19 +1,31 @@
+import rubberbandWasmUrl from 'rubberband-wasm/dist/rubberband.wasm?url'
 import type { ClickSound } from '../core/beatmap/types'
 import type { ClickEvent } from '../core/click/events'
 import type { ClickLevels } from '../core/click/render'
 import { clickSamples } from '../core/click/sounds'
 import type { DecodedSong } from '../core/decode/sink'
+import { packClicks } from '../core/practice/clicks'
+import type { LoopRegion, StartPlan } from '../core/practice/loop'
+import {
+  sourceAt,
+  startInLoop,
+  withRun,
+  type LoopFrames,
+  type Timeline,
+} from '../core/practice/timeline'
+import practiceUrl from '../playback/practice.worklet.ts?worker&url'
+import { PRACTICE_PROCESSOR, type PracticeMessage, type PracticeReply } from '../playback/protocol'
 import { heardTime } from './clock'
 
 /**
- * Playback v0 (plan M1): the music as one AudioBufferSourceNode and the click as short buffers
- * started on the audio clock (`start(when)`, sample-accurate, FR-C4) a second ahead. 100% speed
- * only; M4 replaces this with the worklet that stretches the music and synthesizes the click.
+ * The page's side of practice playback (SPEC §6.5): the song and the click play in one
+ * AudioWorklet (playback/practice.worklet.ts), which reports when each run of the song sounds;
+ * the playhead is read from that and the audio clock.
  */
 
-const LOOKAHEAD_SEC = 1
-const TICK_MS = 100
 const gain = (db: number) => 10 ** (db / 20)
+/** Volume changes glide over about this long, so they don't crackle. */
+const GLIDE_SEC = 0.015
 
 export interface ClickSetup {
   events: readonly ClickEvent[]
@@ -21,185 +33,288 @@ export interface ClickSetup {
   levels: ClickLevels
 }
 
+export interface Practice {
+  speed: number
+  /** Snapped, seconds. */
+  loop: LoopRegion | null
+}
+
+let rubberband: Promise<WebAssembly.Module> | null = null
+
+function compileRubberBand(): Promise<WebAssembly.Module> {
+  // Not compileStreaming: that needs an application/wasm type, which the APK's local server may
+  // not send.
+  rubberband ??= fetch(rubberbandWasmUrl)
+    .then((response) => response.arrayBuffer())
+    .then((bytes) => WebAssembly.compile(bytes))
+  rubberband.catch(() => (rubberband = null)) // the next song tries again
+  return rubberband
+}
+
 export class Player {
   private readonly context: AudioContext
-  /** Built from the 16-bit copy on first play; dropped by `releaseAudio`. */
-  private music: AudioBuffer | null = null
   private readonly song: DecodedSong
   private readonly musicGain: GainNode
   private readonly clickGain: GainNode
-  private click: {
-    events: readonly ClickEvent[]
-    accent: AudioBuffer
-    normal: AudioBuffer
-    levels: ClickLevels
-  } | null = null
-  private source: AudioBufferSourceNode | null = null
-  private timer: ReturnType<typeof setInterval> | null = null
-  private clickSources = new Set<AudioBufferSourceNode>()
-  /** Audio-clock time at which source position 0 plays, and the next event to schedule. */
-  private origin = 0
-  private nextEvent = 0
-  private startedAt = 0
+  /** Loads the worklet; a failure shows when Play is pressed. */
+  private readonly setup: Promise<AudioWorkletNode>
+  private node: AudioWorkletNode | null = null
+  /** Whether the worklet has its copy of the song: from the first play until `releaseAudio`. */
+  private loaded = false
+  private click: ClickSetup | null = null
+  private practice: Practice = { speed: 1, loop: null }
+  /** What sounds and what is planned since the last play or seek, in order. */
+  private runs: Timeline[] = []
   private startPosition = 0
+  private started = false
+  /** The start is from pressing Play, maybe with a count-in, rather than from a seek. */
+  private fromPlay = false
+  /** Counts requests to the worklet; reports about ones before `since` are out of date. */
+  private request = 0
+  private since = 0
   /** Counts plays and stops, so a play that waited for the context can tell it is out of date. */
   private turn = 0
+  private closed = false
   onEnded: (() => void) | null = null
+  /** Playback stopped by itself because of an error. */
+  onFailed: ((message: string) => void) | null = null
 
   constructor(song: DecodedSong) {
     this.song = song
+    // 'playback': with smaller buffers the audio drops out on the Pixel (spike S2).
     this.context = new AudioContext({ latencyHint: 'playback', sampleRate: song.sourceRate })
     this.musicGain = this.context.createGain()
     this.clickGain = this.context.createGain()
     this.musicGain.connect(this.context.destination)
     this.clickGain.connect(this.context.destination)
+    this.setup = this.load()
+    this.setup.catch(() => {})
+  }
+
+  /**
+   * On the Pixel, the audio drops out once or twice (21 ms each) when a worklet first runs: up to
+   * 4 s later if it was added to a running context, mostly within a second if it was added
+   * before. So it is added first, and the audio then starts here, in silence, and not with the
+   * first Play (where the browser allows that).
+   */
+  private async load(): Promise<AudioWorkletNode> {
+    this.context.suspend().catch(() => {})
+    const [module] = await Promise.all([
+      compileRubberBand(),
+      this.context.audioWorklet.addModule(practiceUrl),
+    ])
+    const channels = Math.max(1, this.song.playback.length)
+    const node = new AudioWorkletNode(this.context, PRACTICE_PROCESSOR, {
+      numberOfInputs: 0,
+      numberOfOutputs: 2,
+      outputChannelCount: [channels, 1],
+    })
+    node.connect(this.musicGain, 0)
+    node.connect(this.clickGain, 1)
+    await new Promise<void>((resolve, reject) => {
+      node.port.onmessage = (event: MessageEvent<PracticeReply>) => {
+        if (event.data.type === 'ready') resolve()
+        else if (event.data.type === 'error') reject(new Error(event.data.message))
+      }
+      node.port.postMessage({ type: 'init', module, channels } satisfies PracticeMessage)
+      this.context.resume().catch(() => {}) // closed meanwhile
+    })
+    node.port.onmessage = (event: MessageEvent<PracticeReply>) => this.reported(event.data)
+    node.onprocessorerror = () => this.failed('the audio engine crashed')
+    this.node = node
+    this.sendClick()
+    return node
+  }
+
+  private send(message: PracticeMessage, transfer: Transferable[] = []) {
+    this.node?.port.postMessage(message, transfer)
+  }
+
+  private reported(event: PracticeReply) {
+    if (event.type === 'error') this.failed(event.message)
+    else if (event.type === 'primed')
+      // The longest step tells how close a start came to a dropout (NFR-5).
+      console.info(`Playback primed: ${event.steps} steps, ${event.maxStepMs} ms`, event)
+    else if (event.type === 'starved') console.warn('Playback: the time-stretcher fell behind')
+    else if (event.type === 'run') {
+      if (this.started && event.id >= this.since)
+        this.runs = withRun(this.runs, event.timeline, event.at)
+    } else if (event.type === 'ended') {
+      if (!this.started || event.id < this.since) return
+      this.stop()
+      this.startPosition = 0
+      this.onEnded?.()
+    }
+  }
+
+  private failed(message: string) {
+    if (!this.started) return
+    this.stop()
+    this.onFailed?.(message)
   }
 
   get duration() {
     return this.song.frames / this.song.sourceRate
   }
 
-  /**
-   * The float buffer v0 plays, from the Int16 playback copy (M4 keeps 16-bit in the worklet). It
-   * is twice the size of the 16-bit copy: 318 MB for 15 minutes of stereo at 44.1 kHz.
-   */
-  private musicBuffer(): AudioBuffer {
-    if (this.music) return this.music
-    const { playback, frames, sourceRate } = this.song
-    const music = this.context.createBuffer(Math.max(1, playback.length), frames, sourceRate)
-    playback.forEach((channel, c) => {
-      const data = music.getChannelData(c)
-      for (let i = 0; i < channel.length; i++) data[i] = channel[i]! / 32767
-    })
-    this.music = music
-    return music
-  }
-
-  /**
-   * Stops and drops the float buffer until the next play, so re-analysis (which decodes again and
-   * loads an engine) stays within NFR-6 on long songs: 1 394 MB in the renderer with it kept for
-   * a 15-minute song on the Pixel, against a 1.2 GB budget.
-   */
-  releaseAudio() {
-    this.stop()
-    this.music = null
-  }
-
   get playing() {
-    return this.source !== null
+    return this.started
   }
 
   /**
    * Current position in the song, seconds: what is coming out of the speakers now, so the
-   * playhead lines up with what is heard. Before the start lead has passed (and the output
-   * latency with it) the song is still at its start position.
+   * playhead lines up with what is heard. Until the music starts (the lead, a count-in, the
+   * output latency) that is where it will start.
    */
   get position() {
-    if (!this.playing) return this.startPosition
-    const elapsed = Math.max(0, heardTime(this.context) - this.startedAt)
-    return Math.min(this.duration, this.startPosition + elapsed)
+    if (!this.started) return this.startPosition
+    const rate = this.context.sampleRate
+    const heard = heardTime(this.context) * rate
+    const run = this.runs.findLast((timeline) => timeline.start <= heard)
+    if (!run) return this.startPosition
+    return Math.min(this.duration, Math.max(0, sourceAt(run, heard) / rate))
+  }
+
+  /** Whether the music that Play asked for is still ahead: the lead or the count-in. */
+  private get waiting() {
+    if (!this.fromPlay) return false
+    const heard = heardTime(this.context) * this.context.sampleRate
+    return !this.runs.some((timeline) => timeline.start <= heard)
   }
 
   setVolumes(musicDb: number, clickDb: number) {
-    this.musicGain.gain.value = gain(musicDb)
-    this.clickGain.gain.value = gain(clickDb)
+    const now = this.context.currentTime
+    this.musicGain.gain.setTargetAtTime(gain(musicDb), now, GLIDE_SEC / 3)
+    this.clickGain.gain.setTargetAtTime(gain(clickDb), now, GLIDE_SEC / 3)
   }
 
-  /** Changes the click; while playing, from the next unscheduled event on. */
-  setClick({ events, sound, levels }: ClickSetup) {
-    const samples = clickSamples(sound, this.context.sampleRate)
-    const buffer = (data: Float32Array) => {
-      const b = this.context.createBuffer(1, data.length, this.context.sampleRate)
-      b.copyToChannel(data as Float32Array<ArrayBuffer>, 0)
-      return b
+  /** Changes the click, also while playing. */
+  setClick(click: ClickSetup) {
+    const before = this.click
+    this.click = click
+    this.sendClick(before)
+  }
+
+  private sendClick(before: ClickSetup | null = null) {
+    const { click } = this
+    if (!click) return
+    const { sampleRate } = this.context
+    if (click.events !== before?.events) {
+      const clicks = packClicks(click.events, sampleRate)
+      this.send({ type: 'clicks', clicks }, [clicks.frames.buffer, clicks.kinds.buffer])
     }
-    this.click = { events, accent: buffer(samples.accent), normal: buffer(samples.normal), levels }
-    if (this.playing) {
-      for (const node of this.clickSources) node.stop()
-      this.clickSources.clear()
-      this.nextEvent = this.firstEventAfter(this.position)
-      this.schedule()
-    }
+    if (click.sound !== before?.sound || click.levels !== before.levels)
+      this.send({
+        type: 'sound',
+        samples: clickSamples(click.sound, sampleRate),
+        levels: { ...click.levels },
+      })
   }
 
-  private firstEventAfter(position: number) {
-    const events = this.click?.events ?? []
-    let i = 0
-    while (i < events.length && events[i]!.t < position) i++
-    return i
+  private frames(loop: LoopRegion | null): LoopFrames | null {
+    if (!loop) return null
+    const { sampleRate } = this.context
+    // A bar nudged to before 0 begins with silence: cut off, its downbeat would be missing.
+    const start = Math.round(loop.start * sampleRate)
+    const end = Math.min(this.song.frames, Math.round(loop.end * sampleRate))
+    return end > start ? { start, end } : null
   }
 
-  private schedule() {
-    if (!this.click) return
-    const { events, accent, normal, levels } = this.click
-    const until = this.context.currentTime + LOOKAHEAD_SEC
-    while (this.nextEvent < events.length) {
-      const event = events[this.nextEvent]!
-      const when = this.origin + event.t
-      if (when > until) break
-      this.nextEvent++
-      if (when < this.context.currentTime) continue
-      const node = this.context.createBufferSource()
-      node.buffer = event.kind === 'downbeat' ? accent : normal
-      const level = this.context.createGain()
-      level.gain.value = gain(levels[event.kind])
-      node.connect(level).connect(this.clickGain)
-      node.onended = () => this.clickSources.delete(node)
-      this.clickSources.add(node)
-      node.start(when)
-    }
+  private get settings() {
+    return { speed: this.practice.speed, loop: this.frames(this.practice.loop) }
   }
 
-  async play(position?: number) {
+  /**
+   * Changes the speed or the loop; while playing without a gap, a moment later. False if the
+   * music hasn't started: then only `play` can plan the count-in anew.
+   */
+  setPractice({ speed, loop }: Practice): boolean {
+    const before = this.practice
+    if (
+      speed === before.speed &&
+      loop?.start === before.loop?.start &&
+      loop?.end === before.loop?.end
+    )
+      return true
+    this.practice = { speed, loop }
+    if (!this.started) return true
+    if (this.waiting) return false
+    this.send({ type: 'change', id: ++this.request, ...this.settings })
+    return true
+  }
+
+  /** Starts where `plan` says for the current position, with its count-in. */
+  async play(plan: (position: number) => StartPlan = (from) => ({ from, countIn: [] })) {
     this.stop()
-    if (position !== undefined) this.startPosition = position
     const { turn } = this
+    const stale = () => turn !== this.turn || this.closed // stopped, or played again, meanwhile
     await this.context.resume()
-    if (turn !== this.turn) return // stopped, or played again, meanwhile
-    const from = this.startPosition // a seek may have moved it while waiting
-    // A short lead so the first clicks can be scheduled before they are due.
-    const at = this.context.currentTime + 0.1
-    this.origin = at - from
-    this.startedAt = at
-    const source = this.context.createBufferSource()
-    source.buffer = this.musicBuffer()
-    source.connect(this.musicGain)
-    source.onended = () => {
-      if (this.source !== source) return
-      this.stop()
-      this.startPosition = 0
-      this.onEnded?.()
+    await this.setup
+    if (stale()) return
+    if (!this.loaded) {
+      // The page's own copy stays for the export.
+      const channels = this.song.playback.map((channel) => channel.slice())
+      this.send(
+        { type: 'song', channels },
+        channels.map((channel) => channel.buffer),
+      )
+      this.loaded = true
     }
-    source.start(at, from)
-    this.source = source
-    this.nextEvent = this.firstEventAfter(from)
-    this.schedule()
-    this.timer = setInterval(() => this.schedule(), TICK_MS)
+    const { from, countIn } = plan(this.startPosition) // a seek may have moved it while waiting
+    const { sampleRate } = this.context
+    this.runs = []
+    this.startPosition = Math.max(0, from)
+    this.started = true
+    this.fromPlay = true
+    this.since = ++this.request
+    this.send({
+      type: 'play',
+      id: this.request,
+      from: Math.round(from * sampleRate),
+      ...this.settings,
+      ...(countIn.length && { countIn: packClicks(countIn, sampleRate) }),
+    })
   }
 
-  /** Moves the playhead; playing goes on from there. */
-  async seek(position: number) {
+  /** Moves the playhead; playing goes on from there, inside the loop if one is on. */
+  seek(position: number) {
     const to = Math.min(this.duration, Math.max(0, position))
-    if (this.playing) await this.play(to)
-    else this.startPosition = to
+    this.startPosition = to
+    if (!this.started) return
+    const { sampleRate } = this.context
+    const { loop, speed } = this.settings
+    const from = startInLoop(Math.round(to * sampleRate), loop)
+    this.startPosition = from / sampleRate
+    this.runs = []
+    this.fromPlay = false
+    this.since = ++this.request
+    this.send({ type: 'change', id: this.request, from, speed, loop })
   }
 
   stop() {
     this.turn++
-    if (this.source) {
-      this.startPosition = this.position
-      const source = this.source
-      this.source = null
-      source.stop()
-    }
-    if (this.timer) clearInterval(this.timer)
-    this.timer = null
-    for (const node of this.clickSources) node.stop()
-    this.clickSources.clear()
+    if (!this.started) return
+    this.startPosition = this.position
+    this.started = false
+    this.runs = []
+    this.send({ type: 'stop' })
+  }
+
+  /**
+   * Stops and frees the worklet's copy of the song until the next play, so re-analysis (which
+   * decodes again and loads an engine) stays within NFR-6 on long songs: 159 MB for 15 minutes of
+   * stereo at 44.1 kHz.
+   */
+  releaseAudio() {
+    this.stop()
+    this.send({ type: 'unload' })
+    this.loaded = false
   }
 
   async close() {
     this.stop()
+    this.closed = true
+    this.send({ type: 'unload' })
     await this.context.close()
   }
 }

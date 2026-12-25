@@ -1,6 +1,12 @@
 import type { RawBeats } from '../analysis/engine'
 import type { EditHistory } from '../beatmap/history'
-import type { BeatMap, ClickSettings, ExportSettings, Meter } from '../beatmap/types'
+import type {
+  BeatMap,
+  ClickSettings,
+  ExportSettings,
+  Meter,
+  PracticeSettings,
+} from '../beatmap/types'
 import type { Peaks } from '../waveform/peaks'
 
 /**
@@ -47,7 +53,12 @@ export interface SessionBody {
   edits: string[]
   click: ClickSettings
   export: MixSettings
+  /** Missing in songs saved before practice playback (M4). */
+  practice?: PracticeSettings
 }
+
+/** What an edit doesn't touch: the settings around the beat map. */
+export type SongSettings = Pick<SessionBody, 'click' | 'export' | 'practice'>
 
 export interface SessionAnalysis {
   id: string
@@ -60,7 +71,7 @@ export interface SessionAnalysis {
 export function sessionRecords(
   session: SessionSummary,
   history: EditHistory,
-  settings: Pick<SessionBody, 'click' | 'export'>,
+  settings: SongSettings,
 ): { summary: SessionSummary; body: SessionBody } {
   const { current, original, steps } = history
   return {

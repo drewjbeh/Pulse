@@ -112,6 +112,10 @@ test('a song comes back after a reload, with its edits, settings and audio', asy
   const before = await tempo(page)
   await page.getByRole('button', { name: '×2', exact: true }).click()
   await page.getByRole('combobox', { name: 'Subdivision' }).selectOption('3')
+  await page.getByRole('button', { name: '5% slower' }).click()
+  await page.getByRole('combobox', { name: 'Count-in' }).selectOption('2')
+  await page.getByRole('button', { name: 'Loop', exact: true }).click()
+  await page.getByRole('button', { name: 'Loop', exact: true }).click() // off, but remembered
   await page.getByRole('button', { name: '+10 ms' }).click()
   await page.reload() // at once: the last edits are saved as the page closes
 
@@ -122,6 +126,9 @@ test('a song comes back after a reload, with its edits, settings and audio', asy
   expect(await tempo(page)).toBeCloseTo(before * 2, 0)
   await expect(page.getByRole('combobox', { name: 'Subdivision' })).toHaveValue('3')
   await expect(page.getByText('Offset +10 ms')).toBeVisible()
+  await expect(page.locator('.speed output')).toHaveText('95%')
+  await expect(page.getByRole('combobox', { name: 'Count-in' })).toHaveValue('2')
+  await expect(page.getByText(/^\s*Loop off: \S+\s+\(4 bars\)/)).toBeVisible()
   await expect(page.locator('canvas')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled()
 

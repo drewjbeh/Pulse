@@ -20,5 +20,5 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true
   },
-  "include": ["src/**/*.worklet.ts", "src/spikes/stretch/protocol.ts"]
+  "include": ["src/**/*.worklet.ts", "src/spikes/stretch/protocol.ts", "src/playback/protocol.ts"]
 }

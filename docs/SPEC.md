@@ -6,6 +6,7 @@
 > Items tagged **[D#]** are confirmed decisions; **[Q#]** are still open. See §12.
 
 ### Changelog
+- **v0.20:** Practice playback (M4, §4.4, §6.5). The music, the click, the loop and the count-in play in one AudioWorklet; a new speed, loop or position takes over without a gap, because a second stretcher is primed while the first plays on. At 100% the song plays unprocessed. The loop the user chose is kept as chosen and snapped to the bars anew after every edit (FR-P1, §7). With a count-in, playback starts on a bar (FR-P3). Rubber Band's early onsets (−7 ms at 50% on synthetic drums) are **not** corrected: on six real songs the median was 0–2 ms, so a correction would add an error. On the Pixel: no underruns while playing at 50–125% (one is possible in the first seconds after opening a song, §11), and a 15-minute song stays within NFR-6.
 - **v0.19:** Changes from the Pixel check of saved songs. A song is saved a quarter of a second after the first unsaved change, so a run of quick edits can't put the save off (FR-S1). In the APK a picked file is read once into Pulse's own memory: another app's document costs about 50 ms per read, 50 s for a 15-minute WAV. Re-analysis uses Pulse's copy of the audio, so the file may be deleted. The storage display counts the audio copies and the device's free space, which WebView leaves out (FR-S3). The engine is warmed up on the home screen only when there are no saved songs, to keep reopening a long song within NFR-6. Back in the APK closes the song instead of the app.
 - **v0.18:** Saved songs (M6, FR-S1–S3), built before M4 so corrections for gate B can't be lost. A session is saved a quarter of a second after a change, and at once when the page is hidden or closed. Safari drops the database writes of a closing page, so what isn't saved by then also goes to localStorage, and from there to the database at the next start. It keeps the analysis too, so reopening a song only decodes it again. A failed save is tried again until it succeeds, and a song whose edits can't be saved stays open until the user chooses to leave without saving. A file Pulse knows (by its size and a hash of both ends and 32 pieces in between) continues its session; that is also how a song whose audio copy is missing is relinked. A song can be open in one tab at a time. §7's session model updated to what is stored.
 - **v0.17:** Editing on the phone (first hands-on pass). A touch on the waveform moves the playhead unless *Edit beats* is chosen: in a whole-song view the beats lie a few pixels apart, and a tap meant for the playhead grabbed a beat (FR-E4). Each section has its own downbeat shift and ×½ ×2, for a bar that moves after a break (FR-E5).
@@ -124,11 +125,12 @@
 - **FR-E7** Undo and redo (command stack, at least 100 steps).
 
 ### 4.4 Practice
-- **FR-P1** **Loop:** select a region (snapped to bars by default) and loop playback seamlessly, click included.
-- **FR-P2** **Slow down:** playback speed from 50% to 100% (optionally up to 125%) in 5% steps, **pitch preserved**, using a time-stretch engine running in an AudioWorklet.
+- **FR-P1** **Loop:** select a region and loop playback seamlessly, click included. The loop snaps to bars (to beats where there are none, FR-A7), one at least. Without a selection it takes the last loop, or 4 bars from the playhead; "4 bars from here" moves it without a pointer. While the loop is on, playback stays in it: a position outside moves to its start. Turned off, it is remembered.
+- **FR-P2** **Slow down:** playback speed from 50% to 125% in 5% steps, also while playing, **pitch preserved**, using a time-stretch engine running in an AudioWorklet.
   - The **click is never time-stretched**, because stretching smears its transient. Clicks are re-scheduled at the scaled beat times (`t / speed`), so they stay crisp.
 - **FR-P3** **Count-in:** 0, 1 or 2 bars of click before playback starts, at the current speed and in the loop's meter. With a beats-only meter it is 0, 4 or 8 beats (FR-A7).
-- **FR-P4** Keyboard and on-screen shortcuts: play/pause, loop on/off, speed ±5%.
+  - Playback then starts on the bar (or beat) at the playhead, so that the count leads into beat 1. Before the song's first beat, or in a break without beats, the count leads into the next beat, over the music if that is further away than the count is long.
+- **FR-P4** Keyboard and on-screen shortcuts: play/pause (Space), loop on/off (L), speed ±5% (`,` and `.`, as `+` and `−` zoom the waveform).
 
 ### 4.5 Click generation
 - **FR-C1** At least 4 built-in click sounds (woodblock, beep, sidestick, cowbell), each with separate accent and normal samples.
@@ -282,9 +284,11 @@ interface RawBeats {
 - **Playback:** time-stretching runs **inside an AudioWorklet**, which holds the whole song. The Android app can't be cross-origin isolated (Capacitor's local server sends no COOP/COEP; measured on the Pixel 6 Pro), so SharedArrayBuffer ring buffers between a worker and the worklet aren't available. Worklet modules must load from same-origin URLs, because the CSP blocks blob: and data: modules.
   - **Clock and click:** one processor of our own runs Rubber Band and synthesizes the click from the BeatMap scaled by `1/speed`, in the same `process()` call and on the same frame count. The click stays sample-accurate and is never stretched. Source position p is heard at `at + (p − p₀) / speed`. Rubber Band's latency is compensated by priming: its start pad goes in and its start delay is dropped before `at`. Loops wrap inside the input feed, so the stretcher never restarts at a loop boundary.
   - **Priming:** starting or seeking primes Rubber Band: the start pad plus a few feeds (2–5 for R2). In one block that took 28–49 ms of audio-thread time on the Pixel (R2; R3 over 100 ms), long enough to drop out. So the steps are paced across a short silent lead-in, one every few render quanta, never in one block (S2).
+  - **Changes while playing:** a new speed, loop or position is a new run, primed on a second stretcher while the first plays on; then they are crossfaded over 4 ms. The worklet reports when each run sounds, and the page moves the playhead by the same timeline (`core/practice/timeline.ts`).
+  - **100% speed** bypasses Rubber Band: the original samples play. The loop's seam is a 4 ms crossfade in the input, at any speed.
   - **Latency setting:** the AudioContext uses `latencyHint: 'playback'`. On the Pixel 6 Pro the 2.7 ms buffers of `'interactive'` drop out with most engines. The larger buffers only delay Play, Stop and seeking (about 190 ms on the Pixel), not the click's alignment with the music.
-  - **Sample rate:** proposed 44.1 kHz, the analysis rate, so one decode serves analysis and playback; the WebView accepts it (S2).
-  - **Memory:** the song in the worklet is 346 MB for 15 minutes of stereo at 48 kHz (318 MB at 44.1 kHz) as 32-bit floats. Copying it out of the decoded AudioBuffer must not double that at the peak (NFR-6). Options: copy and transfer one channel at a time and release the AudioBuffer, or keep the song as 16-bit samples in the processor (159 MB at 44.1 kHz), converted per block as it is fed to Rubber Band.
+  - **Sample rate:** the song's own.
+  - **Memory:** the worklet holds its own copy of the song as 16-bit samples (159 MB for 15 minutes of stereo at 44.1 kHz), converted per block. It is made at the first play and freed at once before a re-analysis. Measured on the Pixel with a 15-minute MP3: at most 1 115 MB in the renderer and 1 049 MB in the app process, both while analyzing; 562 MB and 334 MB while playing (NFR-6 allows 1 200 and 1 100).
 - **Mix bus:** music gain, click gain, split-stereo routing, and a final peak limiter.
 
 ## 7. Data model
@@ -309,7 +313,7 @@ interface SessionBody {
   edits: string[];              // the edits since, by label
   click: ClickSettings;
   export: Pick<ExportSettings, "mode" | "splitClickSide" | "musicGainDb" | "clickGainDb">;
-  // practice: PracticeSettings with M4; the other export settings with M5
+  practice?: PracticeSettings;  // missing in songs saved before M4; the other export settings come with M5
 }
 
 interface SessionAnalysis {     // about 2 KB per second of audio
@@ -350,9 +354,10 @@ interface ClickSettings {
 }
 
 interface PracticeSettings {
-  loop?: { start: number; end: number };   // seconds, usually bar-snapped
+  loop?: { start: number; end: number };   // seconds, as chosen; what plays is snapped to bars
+  loopOn: boolean;
   speed: number;                           // 0.5 – 1.25
-  countInBars: 0 | 1 | 2;
+  countInBars: 0 | 1 | 2;                  // without bars: 4 beats each
 }
 
 interface ExportSettings {
@@ -471,7 +476,7 @@ Personal-set results are also **reported per slice** (metal, rock/indie, punk, p
 | Downbeat heuristic is weak | Accents on the wrong beat | One-tap downbeat shift and meter change; ONNX for downbeats if the gate fails |
 | Essentia takes whole-signal input, so long songs use a lot of memory | Crash or slowness on 15-minute songs | Measured in the benchmark. Windowed analysis if needed |
 | Time-stretch CPU load causes dropouts on the Pixel 6 Pro | Playback glitches at < 100% speed | Measured in S2: the live audio thread is about 10× slower than an offline render. Mitigations: Signalsmith with split computation, `'playback'` buffers, e2e alignment guard; judge any engine change by live underruns on the Pixel |
-| A dropout early in playback on the Pixel (S2: mostly Rubber Band's priming in one block, now spread out; Signalsmith showed a few too) | One 20–40 ms gap shortly after pressing Play | Retest on the Pixel, screen kept on, with the real pipeline in the playback milestone. If it persists, start the audio graph at the beginning of the count-in so the gap falls before the music |
+| A dropout early in playback on the Pixel (S2: mostly Rubber Band's priming in one block, now spread out; Signalsmith showed a few too) | One 20–40 ms gap shortly after pressing Play | **Retested in M4:** starting playback causes none any more. What is left comes from the WebView: any AudioWorklet, even an idle one, brings 1–3 underruns of 21 ms when it first runs. Pulse therefore sets it up before the audio starts and starts the audio in silence as a song opens: they then fell within the first second in 6 of 8 openings (2 of 14 before). Play pressed within about 4 s of opening can still catch one |
 | Practice-speed export is slower than NFR-4 (Rubber Band R2 renders at about 17.5× real time on the Pixel: a 4-minute song takes ~27 s at 50%) | Waiting for exports at slow speeds | Stretch the song in two workers that overlap at the seam; measure Rubber Band directly in a worker; or relax NFR-4 for practice speed (export milestone) |
 | Click and music drift apart at reduced speed | Wrong practice feel | Click scheduled in the worklet from the BeatMap with latency compensation; automated sync test |
 | Octave errors (½ or 2× tempo) | Wrong click | Candidate chips, tap-tempo hint, ×2 by midpoint interpolation for fast songs, which Essentia counts at half tempo from about 165 BPM (FR-A8) |

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
   import { ANALYSIS_SAMPLE_RATE } from '../core/analysis/engine'
   import { defaultAccent, METER_CONFIDENCE_MIN } from '../core/analysis/post/build'
   import { retrackAtTempo } from '../core/analysis/post/hint'
@@ -12,17 +12,26 @@
     type Range,
   } from '../core/beatmap/edit'
   import { EditHistory } from '../core/beatmap/history'
-  import type { BeatMap, ClickSound, TempoMode } from '../core/beatmap/types'
+  import { bpmAtSpeed, MAX_SPEED, MIN_SPEED, stepSpeed } from '../core/beatmap/timing'
+  import type { BeatMap, ClickSound, PracticeSettings, TempoMode } from '../core/beatmap/types'
   import { clickEvents, playedBeats } from '../core/click/events'
   import type { DecodedSong } from '../core/decode/sink'
   import { computePeaks, type Peaks } from '../core/waveform/peaks'
   import { beatsExport } from '../core/export/beats-json'
+  import {
+    loopFrom,
+    loopLength,
+    loopPoints,
+    snapLoop,
+    startPlan,
+    type LoopRegion,
+  } from '../core/practice/loop'
   import { Autosave } from '../core/session/autosave'
   import {
     sessionRecords,
     type SessionAnalysis,
-    type SessionBody,
     type SessionSummary,
+    type SongSettings,
     type StorageUse,
   } from '../core/session/session'
   import { formatTime } from '../core/waveform/view'
@@ -112,6 +121,12 @@
   let clickDb = $state(-3)
   let exportMode = $state<'click' | 'mix' | 'split'>('mix')
   let splitSide = $state<'L' | 'R'>('L')
+  // Practice (SPEC §4.4). The chosen region is kept as it is; what plays is snapped to the bars.
+  let speed = $state(1)
+  let countInBars = $state<PracticeSettings['countInBars']>(0)
+  let loopRegion = $state.raw<LoopRegion | null>(null)
+  let loopOn = $state(false)
+  let playMessage = $state<string | null>(null)
   let exporting = $state(false)
   let exportMessage = $state<string | null>(null)
 
@@ -149,6 +164,18 @@
   $effect(() => player?.setClick({ events, sound, levels }))
   $effect(() => player?.setVolumes(musicDb, clickDb))
 
+  const points = $derived(
+    song && beatMap ? loopPoints(beatMap, played, song.frames / song.sourceRate) : [],
+  )
+  const loop = $derived(loopRegion && snapLoop(points, loopRegion))
+  const beatsOnly = $derived(played.every((beat) => beat.barPos === null))
+
+  $effect(() => {
+    if (!player || player.setPractice({ speed, loop: loopOn ? loop : null })) return
+    // Changed during the count-in: count in again, at the new speed.
+    untrack(() => void play())
+  })
+
   // The playhead follows playback.
   $effect(() => {
     if (!playing || !player) return
@@ -169,7 +196,7 @@
   /** The same, to go inside a sentence. */
   const reasonOf = (error: unknown) => messageOf(error).replace(/\.+$/, '')
 
-  const settings = (): Pick<SessionBody, 'click' | 'export'> => ({
+  const settings = (): SongSettings => ({
     click: { sound, levels, subdivision, accentDownbeat: accent },
     export: {
       mode: exportMode,
@@ -177,6 +204,7 @@
       musicGainDb: musicDb,
       clickGainDb: clickDb,
     },
+    practice: { ...(loopRegion && { loop: loopRegion }), loopOn, speed, countInBars },
   })
 
   $effect(() => {
@@ -406,14 +434,31 @@
   /** Display time (nudge included) to the time of the tracked beat. */
   const trackedTime = (t: number) => t - (beatMap?.offsetMs ?? 0) / 1000
 
-  async function seek(t: number) {
-    position = t
-    await player?.seek(t)
+  function seek(t: number) {
+    player?.seek(t)
+    position = player?.position ?? t
   }
+
+  /** Turns the loop on or off: first the selection, then the last loop, then 4 bars from here. */
+  function toggleLoop() {
+    if (loopOn) loopOn = false
+    else setLoop(selection ? { start: selection[0], end: selection[1] } : loopRegion)
+  }
+
+  function setLoop(region: LoopRegion | null) {
+    loopRegion = region ?? loopFrom(points, position)
+    loopOn = loopRegion !== null
+    if (loopOn) selection = null
+  }
+
+  const changeSpeed = (steps: number) => (speed = stepSpeed(speed, steps))
 
   function shortcut(event: KeyboardEvent) {
     const target = event.target as HTMLElement | null
-    if (busy || target?.closest('input, select, textarea')) return
+    const field = target?.closest('input, select, textarea')
+    const type = field instanceof HTMLInputElement ? field.type : null
+    // Sliders, checkboxes and radio buttons take no text.
+    if (busy || (field && !['range', 'checkbox', 'radio'].includes(type ?? ''))) return
     const mod = event.ctrlKey || event.metaKey
     if (mod && event.key.toLowerCase() === 'z') {
       event.preventDefault()
@@ -422,10 +467,14 @@
     } else if (mod && event.key.toLowerCase() === 'y') {
       event.preventDefault()
       redo()
-    } else if (event.key === ' ' && !target?.closest('button') && player) {
+    } else if (mod || event.altKey || !player) {
+      return
+    } else if (event.key === ' ' && !target?.closest('button') && (!field || type === 'range')) {
       event.preventDefault()
       void toggle()
-    }
+    } else if (event.key.toLowerCase() === 'l' && !event.repeat) toggleLoop()
+    else if (event.key === ',') changeSpeed(-1)
+    else if (event.key === '.') changeSpeed(1)
   }
 
   onMount(() => {
@@ -495,6 +544,11 @@
     selection = null
     selectedBeat = null
     position = 0
+    speed = 1
+    countInBars = 0
+    loopRegion = null
+    loopOn = false
+    playMessage = null
     editMessage = null
     exporting = false
     exportMessage = null
@@ -530,6 +584,11 @@
     next.onEnded = () => {
       playing = false
       position = 0
+    }
+    next.onFailed = (message) => {
+      playing = false
+      position = next.position
+      playMessage = `Playback stopped: ${message}`
     }
     player = next
   }
@@ -666,6 +725,11 @@
     splitSide = body.export.splitClickSide ?? 'L'
     musicDb = body.export.musicGainDb
     clickDb = body.export.clickGainDb
+    const { practice } = body
+    speed = stepSpeed(practice?.speed ?? 1, 0)
+    countInBars = practice?.countInBars ?? 0
+    loopRegion = practice?.loop ?? null
+    loopOn = practice?.loopOn ?? false
     history = new EditHistory(body.beatMap, { original: body.original, steps: body.edits })
     beatMap = body.beatMap
     startPlayer(imported.song)
@@ -698,15 +762,28 @@
 
   async function toggle() {
     if (!player || reanalyzing || busy) return
+    if (!player.playing) return play()
+    player.stop()
+    playing = false
+    position = player.position
+  }
+
+  async function play() {
+    if (!player) return
     const current = player
-    if (current.playing) {
-      current.stop()
-      playing = false
-      position = current.position
-    } else {
-      await current.play()
-      if (player === current) playing = current.playing
+    playMessage = null
+    try {
+      await current.play((from) =>
+        beatMap
+          ? startPlan(from, { countInBars }, loopOn ? loop : null, beatMap, played, accent)
+          : { from, countIn: [] },
+      )
+    } catch (error) {
+      if (player === current) playMessage = `This song can't be played: ${messageOf(error)}`
     }
+    if (player !== current) return
+    playing = current.playing
+    position = current.position
   }
 
   async function exportSong() {
@@ -775,6 +852,8 @@
   function beforeUnload(event: BeforeUnloadEvent) {
     if (saveMessage !== null && editedNow()) event.preventDefault()
   }
+
+  const percent = $derived(Math.round(speed * 100))
 
   const minutes = (sec: number) =>
     `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`
@@ -905,6 +984,11 @@
           {beatMap.globalBpm.toFixed(1)} BPM{beatMap.mode === 'fixed' && beatMap.sections.length > 1
             ? ` (${beatMap.sections.length} tempo sections)`
             : ''}
+          {#if speed !== 1}
+            <span class="hint">
+              ({bpmAtSpeed(beatMap.globalBpm, speed).toFixed(1)} BPM at {percent}%)
+            </span>
+          {/if}
         </dd>
         <dt>Meter</dt>
         <dd>
@@ -930,6 +1014,79 @@
         </button>
         <span class="time" aria-label="Playhead">{formatTime(position, 0.1)}</span>
 
+        <button
+          type="button"
+          class="ghost toggle"
+          aria-pressed={loopOn}
+          disabled={!loopOn && points.length < 2}
+          title="Loop on or off (L)"
+          onclick={toggleLoop}
+        >
+          Loop
+        </button>
+
+        <div class="speed" role="group" aria-label="Speed">
+          <button
+            type="button"
+            class="ghost"
+            aria-label="5% slower"
+            title="5% slower (,)"
+            aria-disabled={speed <= MIN_SPEED}
+            onclick={() => changeSpeed(-1)}
+          >
+            −5%
+          </button>
+          <label>
+            Speed <output>{percent}%</output>
+            <input
+              type="range"
+              min={MIN_SPEED * 100}
+              max={MAX_SPEED * 100}
+              step="5"
+              value={percent}
+              oninput={(event) => (speed = stepSpeed(event.currentTarget.valueAsNumber / 100, 0))}
+            />
+          </label>
+          <button
+            type="button"
+            class="ghost"
+            aria-label="5% faster"
+            title="5% faster (.)"
+            aria-disabled={speed >= MAX_SPEED}
+            onclick={() => changeSpeed(1)}
+          >
+            +5%
+          </button>
+        </div>
+
+        <label>
+          Count-in
+          <select bind:value={countInBars}>
+            <option value={0}>Off</option>
+            <option value={1}>{beatsOnly ? '4 beats' : '1 bar'}</option>
+            <option value={2}>{beatsOnly ? '8 beats' : '2 bars'}</option>
+          </select>
+        </label>
+      </div>
+      {#if loop}
+        <div class="controls">
+          <p class="hint">
+            Loop {loopOn ? '' : 'off: '}{formatTime(loop.start, 0.1)}–{formatTime(loop.end, 0.1)}
+            ({loopLength(played, loop)})
+          </p>
+          <button
+            type="button"
+            class="ghost"
+            title="Moves the loop to the playhead"
+            onclick={() => setLoop(null)}
+          >
+            {beatsOnly ? '4 beats' : '4 bars'} from here
+          </button>
+        </div>
+      {/if}
+      {#if playMessage}<p class="warn" role="alert">{playMessage}</p>{/if}
+
+      <div class="controls settings">
         <fieldset>
           <legend>Tempo mode</legend>
           {#each ['fixed', 'follow'] as const as option (option)}
@@ -1030,6 +1187,14 @@
           <span class="hint">
             Selected {formatTime(selection[0], 0.1)}–{formatTime(selection[1], 0.1)}
           </span>
+          <button
+            type="button"
+            class="ghost"
+            disabled={points.length < 2}
+            onclick={() => selection && setLoop({ start: selection[0], end: selection[1] })}
+          >
+            Loop selection
+          </button>
           <button type="button" class="ghost" onclick={() => (selection = null)}>Clear</button>
         {/if}
       </div>
@@ -1046,8 +1211,10 @@
           editable={touchNow === 'beats'}
           selectMode={touchNow === 'select'}
           {selection}
+          {loop}
+          {loopOn}
           {selectedBeat}
-          onseek={(t) => void seek(t)}
+          onseek={seek}
           onselectbeat={(index) => (selectedBeat = index)}
           onmovebeat={(index, t) => edit('Move beat', (m) => moveBeat(m, index, trackedTime(t)))}
           onaddbeat={(t) => {
@@ -1245,8 +1412,37 @@
     border: 1px solid var(--text-muted);
   }
 
-  .ghost:disabled {
+  .ghost:disabled,
+  .ghost[aria-disabled='true'] {
     opacity: 0.45;
+  }
+
+  .settings {
+    margin-top: 1rem;
+  }
+
+  /* The label says whether it is on to a screen reader; the check mark says it to the eye. */
+  .toggle[aria-pressed='true'] {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--on-accent);
+  }
+
+  .toggle[aria-pressed='true']::before {
+    content: '✓ ';
+    content: '✓ ' / '';
+  }
+
+  .speed {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: center;
+  }
+
+  .speed output {
+    min-width: 3rem;
+    font-variant-numeric: tabular-nums;
   }
 
   .play {

@@ -89,10 +89,13 @@ export interface ClickSettings {
 }
 
 export interface PracticeSettings {
-  /** Seconds, usually bar-snapped. */
+  /** The region the user chose, seconds; what plays is snapped to bars (practice/loop.ts). */
   loop?: { start: number; end: number }
+  /** Off keeps the region for the next time. */
+  loopOn: boolean
   /** Playback speed, MIN_SPEED – MAX_SPEED (see timing.ts). */
   speed: number
+  /** Without bars: 4 beats each. */
   countInBars: 0 | 1 | 2
 }
 
