@@ -8,6 +8,8 @@ export class Autosave {
   private revision = 0
   private saved = 0
   private timer: ReturnType<typeof setTimeout> | null = null
+  /** When the timer runs out. */
+  private due = 0
   private running: { revision: number; done: Promise<boolean> } | null = null
   private stopped = false
 
@@ -20,7 +22,7 @@ export class Autosave {
     private readonly retryMs = 5000,
   ) {}
 
-  /** Something changed: save it soon. */
+  /** Something changed: save it soon, also when the changes keep coming. */
   changed(): void {
     this.revision++
     this.schedule(this.delayMs)
@@ -28,8 +30,16 @@ export class Autosave {
 
   private schedule(ms: number) {
     if (this.stopped) return
-    if (this.timer !== null) clearTimeout(this.timer)
-    this.timer = setTimeout(() => void this.flush(), ms)
+    const due = Date.now() + ms
+    if (this.timer !== null) {
+      if (this.due <= due) return // a new change doesn't put off the save of the ones before
+      clearTimeout(this.timer)
+    }
+    this.due = due
+    this.timer = setTimeout(() => {
+      this.timer = null
+      void this.flush()
+    }, ms)
   }
 
   /** Whether something isn't saved yet; a write on its way doesn't count as saved. */

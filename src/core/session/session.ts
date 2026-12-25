@@ -76,6 +76,30 @@ export interface StorageUse {
   persisted: boolean
 }
 
+/** What `navigator.storage.estimate()` gives; only Chromium has the details. */
+interface Estimate {
+  usage?: number
+  quota?: number
+  usageDetails?: { fileSystem?: number }
+}
+
+/**
+ * What Pulse uses and may use, from the browser's estimate, the size of the audio copies and the
+ * device's free space (null in a browser, whose quota considers it). Android's WebView leaves the
+ * copies out of its usage, and its quota is a fixed 10 GB more than that.
+ */
+export function storageTotals(
+  { usage = 0, quota = 0, usageDetails }: Estimate,
+  audio: number,
+  free: number | null,
+): Omit<StorageUse, 'persisted'> {
+  const used = usageDetails
+    ? usage - (usageDetails.fileSystem ?? 0) + audio
+    : Math.max(usage, audio)
+  const left = Math.max(0, Math.min(quota - usage, free ?? Infinity))
+  return { usage: used, quota: used + left }
+}
+
 const LOW_BYTES = 200e6
 
 /** FR-S3: little room is left, by share or in absolute terms. */

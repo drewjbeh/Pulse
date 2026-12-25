@@ -1,10 +1,12 @@
-import type {
-  SessionAnalysis,
-  SessionBody,
-  SessionSummary,
-  SongFile,
-  StorageUse,
+import {
+  storageTotals,
+  type SessionAnalysis,
+  type SessionBody,
+  type SessionSummary,
+  type SongFile,
+  type StorageUse,
 } from '../../core/session/session'
+import { deviceFree } from '../../platform/device-storage'
 import type { StoreAudioRequest, StoreAudioResponse } from '../../workers/protocol'
 
 /**
@@ -384,12 +386,28 @@ export async function describeFile(file: File): Promise<SongFile> {
   return { name: file.name, type: file.type, size: file.size, fingerprint: `${file.size}-${hex}` }
 }
 
+/** The size of all audio copies, a half written one included. */
+async function audioBytes(): Promise<number> {
+  let bytes = 0
+  try {
+    for await (const entry of (await audioFolder()).values())
+      if (entry.kind === 'file') bytes += (await (entry as FileSystemFileHandle).getFile()).size
+  } catch {
+    // No OPFS, or a file went away meanwhile.
+  }
+  return bytes
+}
+
 /** FR-S3: what Pulse uses (the app's own files included) and may use; null if unknown. */
 export async function storageUse(): Promise<StorageUse | null> {
   const estimate = await navigator.storage?.estimate?.().catch(() => undefined)
   if (!estimate?.quota) return null
-  const persisted = await navigator.storage.persisted?.().catch(() => false)
-  return { usage: estimate.usage ?? 0, quota: estimate.quota, persisted: persisted ?? false }
+  const [persisted, audio, free] = await Promise.all([
+    navigator.storage.persisted?.().catch(() => false),
+    audioBytes(),
+    deviceFree(),
+  ])
+  return { ...storageTotals(estimate, audio, free), persisted: persisted ?? false }
 }
 
 /** Asks the browser not to clear Pulse's storage when the device runs low. */

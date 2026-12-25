@@ -30,16 +30,42 @@ describe('Autosave', () => {
     return { store, reports, autosave, change }
   }
 
-  it('saves once, a moment after the last of several changes', async () => {
+  it('saves changes made together once, a moment after the first', async () => {
     const { store, reports, change } = setup()
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 5; i++) change()
+    await vi.advanceTimersByTimeAsync(240)
+    expect(store.writes).toBe(0)
+    await vi.advanceTimersByTimeAsync(60)
+    expect([store.writes, store.stored]).toEqual([1, 5])
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(store.writes).toBe(1)
+    expect(reports).toEqual([null])
+  })
+
+  it('saves while the changes keep coming', async () => {
+    const { store, change } = setup()
+    for (let i = 0; i < 30; i++) {
       change()
       await vi.advanceTimersByTimeAsync(100)
+      // Never more than a delay and a write behind.
+      expect(store.value - store.stored).toBeLessThanOrEqual(3)
     }
-    expect(store.writes).toBe(0)
     await vi.advanceTimersByTimeAsync(300)
-    expect([store.writes, store.stored]).toEqual([1, 5])
-    expect(reports).toEqual([null])
+    expect(store.stored).toBe(30)
+  })
+
+  it('a change after a flush, or after a failed save, is saved after the usual delay', async () => {
+    const { store, autosave, change } = setup()
+    change()
+    void autosave.flush()
+    await vi.advanceTimersByTimeAsync(1000)
+    store.failing = true
+    change()
+    await vi.advanceTimersByTimeAsync(300) // failed: the next try is 5 s away
+    store.failing = false
+    change()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(store.stored).toBe(3)
   })
 
   it('flush writes at once, and not again when nothing changed', async () => {

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { nudge, setMeter } from '../beatmap/edit'
 import { EditHistory } from '../beatmap/history'
 import type { BeatMap } from '../beatmap/types'
-import { sessionRecords, storageLow, type SessionSummary } from './session'
+import { sessionRecords, storageLow, storageTotals, type SessionSummary } from './session'
 
 const map = {
   globalBpm: 120,
@@ -50,5 +50,24 @@ describe('storageLow', () => {
     expect(storageLow({ usage: 1e9, quota: 60e9 })).toBe(false)
     expect(storageLow({ usage: 50e9, quota: 60e9 })).toBe(true)
     expect(storageLow({ usage: 0.1e9, quota: 0.25e9 })).toBe(true)
+  })
+})
+
+describe('storageTotals', () => {
+  it('leaves a browser that counts everything as it is', () => {
+    const chrome = { usage: 400e6, quota: 60e9, usageDetails: { fileSystem: 350e6 } }
+    expect(storageTotals(chrome, 350e6, null)).toEqual({ usage: 400e6, quota: 60e9 })
+    expect(storageTotals({ usage: 400e6, quota: 60e9 }, 350e6, null)).toEqual({
+      usage: 400e6,
+      quota: 60e9,
+    })
+  })
+
+  it("adds the audio copies and the device's free space in the Android app", () => {
+    const webView = { usage: 6e6, quota: 10.006e9, usageDetails: {} } // measured on the Pixel
+    expect(storageTotals(webView, 350e6, 12e9)).toEqual({ usage: 356e6, quota: 10.356e9 })
+    const full = storageTotals(webView, 350e6, 100e6)
+    expect(full).toEqual({ usage: 356e6, quota: 456e6 })
+    expect(storageLow(full)).toBe(true)
   })
 })

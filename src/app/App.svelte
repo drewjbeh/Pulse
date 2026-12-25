@@ -38,6 +38,8 @@
   import { Player } from './player'
   import { saveFile } from './save'
   import SessionList from './sessions/SessionList.svelte'
+  import { onBack } from '../platform/back'
+  import { ownFile } from '../platform/picked-file'
   import {
     deleteSession,
     describeFile,
@@ -123,6 +125,7 @@
   let saved = $state(false)
   let saveMessage = $state<string | null>(null) // why saving fails; null: it doesn't
   let audioMessage = $state<string | null>(null)
+  let copying = $state.raw<string[]>([]) // songs whose audio is being copied, by id
   // What the user wanted to do when the open song couldn't be saved.
   let leaving = $state.raw<(() => Promise<void>) | null>(null)
   let releaseHold: (() => void) | null = null
@@ -212,7 +215,9 @@
       if (saved) return
       saved = true
       void keepStorage()
-      if (file) void keepAudio(summary.id, file)
+      const audio = file
+      file = null // the copy takes its place: don't hold on to it
+      if (audio) void keepAudio(summary, audio)
     }
     autosave = new Autosave(write, report)
     keepUnsaved = () => {
@@ -242,14 +247,29 @@
     storage = await storageUse()
   }
 
-  async function keepAudio(id: string, file: File) {
+  async function keepAudio(summary: SessionSummary, file: File) {
+    const { id } = summary
+    copying = [...copying, id]
     try {
       await storeAudio(id, file)
-      if (session?.id !== id) return void refreshList()
-      session = { ...session, audio: true }
-      audioMessage = null
+      if (session?.id === id) {
+        session = { ...session, audio: true }
+        audioMessage = null
+        // From here on the copy is used: the user may delete or move the file.
+        const copy = await readAudio(session)
+        if (copy && session?.id === id) sourceFile = copy
+      }
     } catch (error) {
       if (session?.id === id) audioMessage = reasonOf(error)
+      else await refreshList() // the list may be from before this song
+      if (session?.id !== id && sessions.some((row) => row.id === id))
+        homeMessage = {
+          text: `The audio of “${summary.title}” wasn't saved: ${reasonOf(error)}. To come back to this song, open its file again.`,
+          warn: true,
+        }
+    } finally {
+      if (session?.id !== id) await refreshList()
+      copying = copying.filter((other) => other !== id)
     }
   }
 
@@ -415,13 +435,25 @@
         (error: unknown) =>
           (diagnosticsFailure = error instanceof Error ? error.message : String(error)),
       )
-    void refreshList()
-    warmEngine() // no song yet: the next thing is picking one
+    void refreshList().then(warmForNew)
+    const offBack = onBack(() => {
+      if (stage.kind === 'ready') void goHome()
+      return stage.kind === 'ready' || stage.kind === 'closing'
+    })
     return () => {
+      offBack()
       releaseEngine()
       void player?.close()
     }
   })
+
+  /**
+   * Without songs in the list the next thing is picking a file. Otherwise it may be a saved song,
+   * which needs the memory and not the engine: that one loads when the user reaches for a file.
+   */
+  function warmForNew() {
+    if (stage.kind === 'idle' && !sessions.length) warmEngine()
+  }
 
   /**
    * Closes the open song, then goes on with `next`. If the song's edits can't be saved it stays
@@ -448,6 +480,7 @@
   async function closeSong() {
     autosave?.stop()
     autosave = null
+    keepUnsaved = () => {} // it holds on to the song
     session = null
     reanalysis?.dispose()
     reanalysis = null
@@ -482,8 +515,8 @@
   const goHome = () =>
     leaveSong(async () => {
       stage = { kind: 'idle' }
-      warmEngine()
       await refreshList()
+      warmForNew()
       await focusOn('songs-title', 'open-file')
     })
 
@@ -517,8 +550,9 @@
   const open = (file: File) => leaveSong(() => openFile(file))
 
   /** Opens a file: a song Pulse knows continues where it was, a new one is analyzed. */
-  async function openFile(file: File) {
-    stage = { kind: 'decoding', name: file.name, progress: null }
+  async function openFile(picked: File) {
+    stage = { kind: 'decoding', name: picked.name, progress: null }
+    const file = await ownFile(picked)
     const identity = await describeFile(file).catch(() => null) // unreadable: the import says why
     let unsure = false
     if (identity) {
@@ -619,7 +653,7 @@
         `Pulse has no copy of this song's audio. Open the file “${summary.file.name}” again: your edits are kept.`,
       )
     const imported = await importAudio(audio, { onProgress })
-    sourceFile = audio
+    sourceFile = copy ?? audio // the file may be deleted while the song is open
     title = summary.title
     format = summary.format
     analyzed = stored.analysis
@@ -714,7 +748,11 @@
   async function exportBeats() {
     if (!history || !sourceFile) return
     const data = beatsExport(
-      { title, fileName: sourceFile.name, fingerprint: session?.file.fingerprint },
+      {
+        title,
+        fileName: session?.file.name ?? sourceFile.name,
+        fingerprint: session?.file.fingerprint,
+      },
       history,
       new Date(),
     )
@@ -780,13 +818,16 @@
   </header>
 
   <section class="open">
-    <label class="button" onpointerdown={() => warmEngine()} onfocusin={() => warmEngine()}>
+    <!-- Not on focus: that comes back by itself with the window, after the picker is cancelled. -->
+    <label class="button" onpointerdown={() => warmEngine()}>
       Open audio file
       <input
         id="open-file"
         type="file"
         accept="audio/*,.mp3,.m4a,.aac,.wav,.aif,.aiff,.aifc,.flac,.ogg,.opus,.webm"
         onchange={picked}
+        onkeydown={(event) => (event.key === 'Enter' || event.key === ' ') && warmEngine()}
+        oncancel={() => (stage.kind !== 'idle' || sessions.length) && releaseEngine()}
         disabled={busy}
       />
     </label>
@@ -816,6 +857,7 @@
       <SessionList
         {sessions}
         {storage}
+        {copying}
         onopen={(saved) => void openSaved(saved)}
         onrename={(saved, to) => void renameSong(saved, to)}
         ondelete={(saved) => void deleteSong(saved)}

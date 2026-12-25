@@ -8,11 +8,13 @@
   interface Props {
     sessions: SessionSummary[]
     storage: StorageUse | null
+    /** Songs whose audio is being copied right now, by id. */
+    copying: string[]
     onopen: (session: SessionSummary) => void
     onrename: (session: SessionSummary, title: string) => void
     ondelete: (session: SessionSummary) => void
   }
-  let { sessions, storage, onopen, onrename, ondelete }: Props = $props()
+  let { sessions, storage, copying, onopen, onrename, ondelete }: Props = $props()
 
   let renaming = $state<string | null>(null)
   let deleting = $state<string | null>(null)
@@ -65,7 +67,8 @@
               {session.bpm.toFixed(1)} BPM ·
               {session.meter ? `${session.meter.num}/${session.meter.den}` : 'beats only'} ·
               {formatTime(session.durationSec)} · opened {day.format(session.openedAt)}
-              {#if !session.audio}· audio not saved: open the file again{/if}
+              {#if copying.includes(session.id)}· saving its audio …
+              {:else if !session.audio}· audio not saved: open the file again{/if}
             </span>
           </button>
           {#if deleting === session.id}

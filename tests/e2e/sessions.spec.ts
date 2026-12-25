@@ -1,3 +1,4 @@
+import { rm, writeFile } from 'node:fs/promises'
 import { expect, test as base, type Page } from '@playwright/test'
 import { grooveWav, openGroove } from './helpers'
 
@@ -53,6 +54,25 @@ const audioCopies = (page: Page, remove = false) =>
     }
     return sizes
   }, remove)
+
+/** Resolves once every song's audio is copied and its session says so. */
+const audioKept = (page: Page) =>
+  expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const db = await new Promise<IDBDatabase>((resolve) => {
+          const request = indexedDB.open('pulse')
+          request.onsuccess = () => resolve(request.result)
+        })
+        const rows = await new Promise<{ audio: boolean }[]>((resolve) => {
+          const request = db.transaction('sessions').objectStore('sessions').getAll()
+          request.onsuccess = () => resolve(request.result as { audio: boolean }[])
+        })
+        db.close()
+        return rows.length > 0 && rows.every((row) => row.audio)
+      }),
+    )
+    .toBe(true)
 
 const audioCopyExists = (page: Page, id: string) =>
   page.evaluate(async (id) => {
@@ -250,6 +270,7 @@ test('a song whose edits cannot be saved stays open, and is saved once they can'
   await page.goto('/')
   await openGroove(page)
   await expect(saved(page)).toBeVisible()
+  await audioKept(page) // or the failure is about that
   await failSaves(page, true)
   await page.getByRole('combobox', { name: 'Meter', exact: true }).selectOption('3/4')
   await page.getByRole('button', { name: 'All songs' }).press('Enter') // Safari focuses no clicked button
@@ -276,6 +297,7 @@ test('a song can be left without saving when the user says so', async ({ page })
   await page.goto('/')
   await openGroove(page)
   await expect(saved(page)).toBeVisible()
+  await audioKept(page) // or the failure is about that
   await failSaves(page, true)
   await page.getByRole('combobox', { name: 'Meter', exact: true }).selectOption('3/4')
   await page.getByRole('button', { name: 'All songs' }).click()
@@ -437,4 +459,107 @@ test('edits made just before the page closes are kept', async ({ page, context }
   expect(await drafts(next)).toEqual([]) // in the database now
   await openSaved(next)
   await expect(readout(next)).toContainText(/25\d\.\d BPM/, { timeout: 30_000 })
+})
+
+test('edits are saved while more keep coming', async ({ page }) => {
+  await page.goto('/')
+  await openGroove(page)
+  await expect(saved(page)).toBeVisible()
+  const nudges = await page.evaluate(async () => {
+    const button = [...document.querySelectorAll('button')].find((b) => b.textContent === '+1 ms')!
+    const timer = setInterval(() => button.click(), 60)
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+    const db = await new Promise<IDBDatabase>((resolve) => {
+      const request = indexedDB.open('pulse')
+      request.onsuccess = () => resolve(request.result)
+    })
+    const bodies = await new Promise<{ edits: string[] }[]>((resolve) => {
+      const request = db.transaction('bodies').objectStore('bodies').getAll()
+      request.onsuccess = () => resolve(request.result as { edits: string[] }[])
+    })
+    db.close()
+    clearInterval(timer)
+    return bodies[0]!.edits.length
+  })
+  expect(nudges).toBeGreaterThan(3)
+})
+
+test('the list tells while the audio is still being copied', async ({ page }) => {
+  await page.addInitScript(() => {
+    // As in Android's WebView, which leaves the audio copies out.
+    const estimate = { usage: 1e6, quota: 10e9, usageDetails: { indexedDB: 1e6 } }
+    StorageManager.prototype.estimate = () => Promise.resolve(estimate)
+    const post = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+      const send = () => (post as (...args: unknown[]) => void).apply(this, args)
+      if ((args[0] as { folder?: string } | null)?.folder === 'songs') setTimeout(send, 3000)
+      else send()
+    } as typeof post
+  })
+  await page.goto('/')
+  await openGroove(page)
+  await expect(saved(page)).toBeVisible()
+  await page.getByRole('button', { name: 'All songs' }).click()
+  await expect(songs(page)).toContainText('saving its audio')
+  await expect(songs(page)).not.toContainText('saving its audio', { timeout: 15_000 })
+  await expect(songs(page)).not.toContainText('audio not saved')
+  // The audio copy counts in what Pulse says it uses: the groove is 2.1 MB
+  // (and in WebKit those of other tests, see above).
+  await expect(page.getByText(/Pulse uses (2\.9|[3-9](\.\d)?|\d\d+) MB of/)).toBeVisible()
+})
+
+test('a song is analyzed again after its file was deleted', async ({ page }, testInfo) => {
+  const path = testInfo.outputPath('groove.wav')
+  const { buffer } = grooveWav(126)
+  await writeFile(path, buffer)
+  await page.goto('/')
+  await page.setInputFiles('input[type=file]', path)
+  await expect(saved(page)).toBeVisible({ timeout: 60_000 })
+  await audioKept(page)
+  await rm(path)
+  // Pulse turns to its copy a moment after that: a first click may still come too early.
+  await expect(async () => {
+    await page.getByRole('button', { name: 'Re-analyze', exact: true }).click()
+    await expect(page.getByText(/Re-analyzed with/)).toBeVisible({ timeout: 10_000 })
+  }).toPass()
+})
+
+test('in the Android app a picked file is read once, as a stream', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(window, { androidBridge: { postMessage: () => undefined }, reads: [] })
+    const reads = (window as unknown as { reads: string[] }).reads
+    let picked: Blob | null = null
+    document.addEventListener(
+      'change',
+      (event) => (picked ??= (event.target as HTMLInputElement).files?.[0] ?? null),
+      true,
+    )
+    for (const how of ['slice', 'stream', 'arrayBuffer'] as const) {
+      const original = Blob.prototype[how] as (...args: unknown[]) => unknown
+      Blob.prototype[how] = function (this: Blob, ...args: unknown[]) {
+        if (this === picked) reads.push(how)
+        return original.apply(this, args)
+      } as never
+    }
+  })
+  await page.goto('/')
+  await openGroove(page)
+  await audioKept(page)
+  expect(await page.evaluate(() => (window as unknown as { reads: string[] }).reads)).toEqual([
+    'stream',
+  ])
+})
+
+test("Android's Back closes the open song, and leaves the app from the home screen", async ({
+  page,
+}) => {
+  const back = () =>
+    page.evaluate(() => (window as Window & { pulseBack?: () => boolean }).pulseBack!())
+  await page.goto('/')
+  await openGroove(page)
+  await expect(saved(page)).toBeVisible()
+  await page.getByRole('combobox', { name: 'Meter', exact: true }).selectOption('3/4')
+  expect(await back()).toBe(true)
+  await expect(songs(page)).toContainText('3/4')
+  expect(await back()).toBe(false)
 })
