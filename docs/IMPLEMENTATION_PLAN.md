@@ -213,7 +213,7 @@ Every milestone so far added its controls to one long page. This one designs the
 - **States:** empty, decoding, analyzing, errors (unsupported codec, file too long, quota).
 - **Tests:** the e2e tests move to the new structure without losing a check; the drawing stays at 120 Hz on the Pixel.
 
-**Status (2026-12-25):** built, reviewed twice, tested in Chromium and WebKit at desktop, phone, landscape and split-screen sizes. Open: the check on the Pixel (safe areas, drawing at 120 Hz, the stage view at the kit) and the user's own pass.
+**Status (2026-12-25):** built, reviewed twice, tested in Chromium and WebKit at desktop, phone, landscape and split-screen sizes. ✅ **Pixel check 2026-12-25:** nothing under the system bars; 120 fps in practice, edit, export and stage view while playing (one run of the edit view was at an even 60, not seen again); a saved song opens in 1.2 s; the screen stays on only while a song plays; Back in the right order. Found and fixed: a loop end near the screen's side couldn't be dragged, because Android took it as Back and closed the song (`EdgeTouchPlugin.java`). Open: the stage view at the kit and the user's own pass.
 
 **Exit:** the user practices, corrects and exports a song on the phone and the desktop without needing an explanation.
 

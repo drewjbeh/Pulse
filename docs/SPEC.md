@@ -392,7 +392,7 @@ Chosen by the user from three drafts on 2026-12-25: *Console* for the app, *Stag
 - **With more room** (from 960 × 480 px) the songs, practice, and Edit, Export or Sound show next to each other. A phone on its side shows the waveform and the controls next to each other.
 - **Stage view:** the number of the beat as large as the screen allows (the count-in in the accent color), bar, tempo, speed, play, loop and count-in, to read and hit from the drum stool. Without bars a dot blinks instead of the number.
 - The screen stays on while a song plays.
-- Back (Android) leaves what is on top first: the system check, the stage view, another view than practice, the song, the app.
+- Back (Android) leaves what is on top first: the system check, the stage view, another view than practice, the song, the app. In the APK a drag that begins on the waveform at the screen's side belongs to the waveform, not to Android's Back gesture (its upper 200 dp, all that Android allows); elsewhere the gesture works as usual.
 - Nothing is told by color alone; every view works by keyboard. Lamps and the beat number aren't announced to screen readers: the click says the same.
 
 ## 9. Evaluation and benchmark

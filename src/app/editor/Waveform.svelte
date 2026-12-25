@@ -20,6 +20,7 @@
     zoomAt,
     type View,
   } from '../../core/waveform/view'
+  import { ownEdgeTouches } from '../../platform/edge-touch'
 
   /**
    * The editor's waveform (SPEC FR-E1, FR-E4): Canvas drawing of the peaks, beat markers with
@@ -135,6 +136,8 @@
     observer.observe(canvas)
     return () => observer.disconnect()
   })
+
+  $effect(() => (canvas ? ownEdgeTouches(canvas) : undefined))
 
   function setView(next: View) {
     view = clampView(next, duration, width)

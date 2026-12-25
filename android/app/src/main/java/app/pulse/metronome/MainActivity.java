@@ -11,6 +11,7 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(DeviceStoragePlugin.class);
         registerPlugin(ExportFilePlugin.class);
+        registerPlugin(EdgeTouchPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
         // Back closes the open song (src/platform/back.ts); with none open it leaves the app, which
