@@ -66,6 +66,10 @@
     storeAudio,
   } from './sessions/store'
 
+  /** A mastered song is loud: the click has to stand out against it. */
+  const DEFAULT_MUSIC_DB = -3
+  const DEFAULT_CLICK_DB = 0
+
   type Stage =
     | { kind: 'idle' }
     | { kind: 'closing' }
@@ -117,8 +121,8 @@
   let accent = $state(true)
   let subdivision = $state<1 | 2 | 3 | 4>(1)
   let sound = $state<ClickSound>('woodblock')
-  let musicDb = $state(0)
-  let clickDb = $state(-3)
+  let musicDb = $state(DEFAULT_MUSIC_DB)
+  let clickDb = $state(DEFAULT_CLICK_DB)
   let exportMode = $state<'click' | 'mix' | 'split'>('mix')
   let splitSide = $state<'L' | 'R'>('L')
   // Practice (SPEC §4.4). The chosen region is kept as it is; what plays is snapped to the bars.
@@ -656,6 +660,8 @@
       }
       history = new EditHistory(map)
       beatMap = map
+      musicDb = DEFAULT_MUSIC_DB // not the levels of the song that was open before
+      clickDb = DEFAULT_CLICK_DB
       accent = defaultAccent(map) // FR-C5: on only when meter and downbeat are both clear
       if (!map.beats.length) throw new Error('No beat was found in this song.')
       startPlayer(imported.song)

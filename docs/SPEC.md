@@ -1,6 +1,6 @@
 # Pulse — Technical Specification
 
-**Status:** v0.19 · 2026-12-25 · ready for implementation; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
+**Status:** v0.20 · 2026-12-25 · ready for implementation; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
 **Scope:** Offline smart metronome for practicing musicians. It detects tempo, beats and downbeats in an audio file, builds a click track that follows them, lets you practice with it (loop, slow down, count-in), and exports the click alone or mixed with the original audio.
 
 > Items tagged **[D#]** are confirmed decisions; **[Q#]** are still open. See §12.
@@ -117,7 +117,7 @@
 
 ### 4.3 Review and edit
 - **FR-E1** A zoomable waveform with beat markers, downbeats emphasized, and a bar-number ruler.
-- **FR-E2** Playback of the original, the click, or both, with independent volumes and sample-accurate sync.
+- **FR-E2** Playback of the original, the click, or both, with independent volumes and sample-accurate sync. A new song starts with the music at −3 dB and the click at 0 dB, so that the click stands out; changed volumes are saved with the song.
 - **FR-E3** **Global fixes:** nudge the offset (±1 ms steps), set BPM directly, ×½ or ×2, shift the downbeat by ±1 beat, change the meter, re-analyze. **×½, ×2 and downbeat shift also work on a selected range or section**, e.g. to switch only a breakdown to half time. With Beat This!, a ×2/3 or ×3/2 tempo chip re-tracks the song at that level, like re-analysis with that hint (FR-A6) but without running the model again; with Essentia it sets a Fixed grid.
 - **FR-E4** **Per-beat editing:** drag a beat, add a beat, delete a beat, and select a range to re-fit it as a fixed grid. A touch on the waveform moves the playhead by default; the user chooses *Edit beats* (Follow mode) or *Select range* for the other two, so a tap between closely spaced beats can't move one by mistake.
 - **FR-E5** **Sections:** split the timeline at a point, and give each section its own meter, downbeat shift (±1 beat) and ×½ ×2, and, in Fixed mode, its own BPM. A section runs to the next one, so a change from a point on is a split there and an edit of the new section.

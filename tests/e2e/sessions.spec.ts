@@ -385,6 +385,29 @@ test('two files of one size, alike at both ends, are two songs', async ({ page }
   }
 })
 
+test('volumes are saved with their song, and a new song starts from the defaults', async ({
+  page,
+}) => {
+  const music = page.getByRole('slider', { name: 'Music' })
+  const click = page.getByRole('slider', { name: 'Click' })
+  await page.goto('/')
+  await openGroove(page)
+  await expect(music).toHaveValue('-3')
+  await expect(click).toHaveValue('0')
+  await music.fill('-10')
+  await click.fill('4')
+  await expect(saved(page)).toBeVisible()
+  await page.getByRole('button', { name: 'All songs' }).click()
+
+  await openSaved(page)
+  await expect(music).toHaveValue('-10')
+  await expect(click).toHaveValue('4')
+  await openGroove(page, grooveWav(100)) // straight from the other song
+  await expect(page.locator('.readout')).toContainText(/(99|100)\.\d BPM/)
+  await expect(music).toHaveValue('-3')
+  await expect(click).toHaveValue('0')
+})
+
 test('the song list works by keyboard, and a held key cannot delete a song', async ({ page }) => {
   await page.goto('/')
   await openGroove(page)
