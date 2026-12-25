@@ -106,6 +106,7 @@ export class Stretcher {
       for (let c = 0; c < this.channels; c++)
         out[c]!.set(rb.memReadF32(this.outBuffers[c]!, got), offset + done)
       done += got
+      feeds = 0
     }
     return true
   }

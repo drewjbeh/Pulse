@@ -40,10 +40,8 @@ export interface SessionSummary {
   meter: Meter | null
 }
 
-export type MixSettings = Pick<
-  ExportSettings,
-  'mode' | 'splitClickSide' | 'musicGainDb' | 'clickGainDb'
->
+/** Songs saved before the full export (M5) have only these. */
+type MixSettings = 'mode' | 'splitClickSide' | 'musicGainDb' | 'clickGainDb'
 
 export interface SessionBody {
   id: string
@@ -52,7 +50,7 @@ export interface SessionBody {
   original: BeatMap
   edits: string[]
   click: ClickSettings
-  export: MixSettings
+  export: Pick<ExportSettings, MixSettings> & Partial<ExportSettings>
   /** Missing in songs saved before practice playback (M4). */
   practice?: PracticeSettings
 }

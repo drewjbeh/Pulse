@@ -4,9 +4,9 @@
  * (WebWorker) can import it.
  */
 import type { RawBeats } from '../core/analysis/engine'
-import type { BeatMap, ClickSound } from '../core/beatmap/types'
-import type { ClickEvent } from '../core/click/events'
-import type { ClickLevels } from '../core/click/render'
+import type { BeatMap, ClickSound, ExportSettings } from '../core/beatmap/types'
+import type { ExportPlan } from '../core/export/plan'
+import type { MixOptions } from '../core/export/render'
 import type { EssentiaMethod } from '../core/analysis/essentia-engine'
 import type { DecodedSong } from '../core/decode/sink'
 import type { WasmFeatures } from '../core/wasm-features'
@@ -160,25 +160,29 @@ export type DecodeResponse =
 
 // ── Export worker (SPEC §6.5, FR-X1–X2) ──────────────────────────────────────────────────────
 
+/** One request per worker; ending the worker cancels it. */
 export interface ExportRequest {
-  type: 'export'
-  id: number
-  /** The playback copy (copied in: the page keeps its own for playback). */
+  plan: ExportPlan
+  /** The song's playback copy (copied in: the page keeps its own); empty for the click alone. */
   playback: Int16Array[]
-  rate: number
-  events: ClickEvent[]
   sound: ClickSound
-  levels: ClickLevels
-  mode: 'click' | 'mix' | 'split'
-  splitClickSide: 'L' | 'R'
-  musicGainDb: number
-  clickGainDb: number
-  bits: 16 | 24
+  mix: Omit<MixOptions, 'samples'>
+  format: 'wav16' | 'wav24' | 'mp3'
+  mp3Kbps: ExportSettings['mp3Kbps']
+  /** The file's sample rate. */
+  rate: number
 }
 
 export type ExportResponse =
-  | { type: 'exported'; id: number; wav: ArrayBuffer; renderMs: number }
-  | { type: 'error'; id: number; message: string }
+  | { type: 'progress'; done: number }
+  | {
+      type: 'exported'
+      file: Blob
+      renderMs: number
+      /** Between segments stretched apart, and those crossfaded because the sides differed. */
+      seams: { count: number; faded: number }
+    }
+  | { type: 'error'; message: string }
 
 /** audio-store.worker.ts: one request per worker. */
 export interface StoreAudioRequest {

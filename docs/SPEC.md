@@ -1,11 +1,12 @@
 # Pulse — Technical Specification
 
-**Status:** v0.20 · 2026-12-25 · ready for implementation; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
+**Status:** v0.21 · 2026-12-25 · ready for implementation; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
 **Scope:** Offline smart metronome for practicing musicians. It detects tempo, beats and downbeats in an audio file, builds a click track that follows them, lets you practice with it (loop, slow down, count-in), and exports the click alone or mixed with the original audio.
 
 > Items tagged **[D#]** are confirmed decisions; **[Q#]** are still open. See §12.
 
 ### Changelog
+- **v0.21:** Full export (M5, §4.6, §6.5). MP3 (**D10 decided:** wasm-media-encoders), 24-bit WAV, sample rates, the loop as range, count-in, practice speed, MIDI, CSV and Audacity labels. One file per export: the *extras* are formats of their own, with the same range, speed and count-in, so a MIDI file lines up with the audio (§7). Every export is placed by the code of practice playback and equals it to the sample. A look-ahead limiter at −1 dBFS replaces scaling the whole file down (FR-X6). Slowed-down exports are stretched in up to four workers whose segments join bit for bit (FR-X5): 3.6 s instead of 14.3 s for four minutes at 50% on the desktop; **the Pixel is still to be measured** (NFR-4, §11). The save dialog comes before rendering, because browsers show one only shortly after a click (FR-X7). The default volumes are now music −3 dB, click 0 dB (FR-E2).
 - **v0.20:** Practice playback (M4, §4.4, §6.5). The music, the click, the loop and the count-in play in one AudioWorklet; a new speed, loop or position takes over without a gap, because a second stretcher is primed while the first plays on. At 100% the song plays unprocessed. The loop the user chose is kept as chosen and snapped to the bars anew after every edit (FR-P1, §7). With a count-in, playback starts on a bar (FR-P3). Rubber Band's early onsets (−7 ms at 50% on synthetic drums) are **not** corrected: on six real songs the median was 0–2 ms, so a correction would add an error. On the Pixel: no underruns while playing at 50–125% (one is possible in the first seconds after opening a song, §11), and a 15-minute song stays within NFR-6.
 - **v0.19:** Changes from the Pixel check of saved songs. A song is saved a quarter of a second after the first unsaved change, so a run of quick edits can't put the save off (FR-S1). In the APK a picked file is read once into Pulse's own memory: another app's document costs about 50 ms per read, 50 s for a 15-minute WAV. Re-analysis uses Pulse's copy of the audio, so the file may be deleted. The storage display counts the audio copies and the device's free space, which WebView leaves out (FR-S3). The engine is warmed up on the home screen only when there are no saved songs, to keep reopening a long song within NFR-6. Back in the APK closes the song instead of the app.
 - **v0.18:** Saved songs (M6, FR-S1–S3), built before M4 so corrections for gate B can't be lost. A session is saved a quarter of a second after a change, and at once when the page is hidden or closed. Safari drops the database writes of a closing page, so what isn't saved by then also goes to localStorage, and from there to the database at the next start. It keeps the analysis too, so reopening a song only decodes it again. A failed save is tried again until it succeeds, and a song whose edits can't be saved stays open until the user chooses to leave without saving. A file Pulse knows (by its size and a hash of both ends and 32 pieces in between) continues its session; that is also how a song whose audio copy is missing is relinked. A song can be open in one tab at a time. §7's session model updated to what is stored.
@@ -146,11 +147,14 @@
 ### 4.6 Export
 - **FR-X1** Export modes: **click only**, **mix** (with a level balance), and **split stereo** (click left, music right, or the reverse).
 - **FR-X2** Audio formats: **WAV** (16 or 24-bit, built-in encoder) and **MP3** (LAME compiled to WASM; 128, 192, 256 or 320 kbps). MP3s carry a gapless tag (Xing/Info + LAME extension, written by Pulse) with the real encoder delay and padding, so they decode sample-exact against the WAV in Chromium, WebKit and ffmpeg (S5). When WebKit would play the file one frame early (padding over one frame and the last frame alone in WebKit's ~2 s decode block), up to 528 samples of silence are appended before encoding (`webkitShiftTail`, S5).
-- **FR-X3** Data formats: **MIDI** (Type 1: a tempo map plus a click track on GM channel 10, accents as velocity), **CSV** (time, bar, beat), **Audacity label track**, **JSON** BeatMap.
-- **FR-X4** Export range: the whole song or the current loop region. Count-in is optional and prepends pre-roll.
-- **FR-X5** **Export at practice speed.** When the speed isn't 100%, the export sheet offers "Export at N% speed" (on by default when the speed is below 100%). The music is time-stretched offline in a worker with the same engine and quality settings as playback, so it sounds the same. The click is rendered at the scaled beat times (`t / speed`) and is never stretched. MIDI and marker exports use the same scaled timing and tempo map (BPM × speed). The file name carries the speed, e.g. `Song – click mix – 75%.mp3`.
-- **FR-X6** Mixes are normalized or peak-limited so they never clip. The sample rate is the source's or 44.1/48 kHz.
-- **FR-X7** Saving: desktop uses the File System Access API where available and a download otherwise. The APK uses the Android share sheet or the Downloads folder.
+- **FR-X3** Data formats: **MIDI** (Type 1: a tempo map plus a click track on GM channel 10, accents as velocity; a loop ends on a bar line, and a longer bar that is counted through is one bar), **CSV** (time, bar, beat), **Audacity label track**, **JSON** BeatMap.
+  - MIDI: the tempo map puts every beat on a beat of the DAW's grid (within 0.3 ms) and every downbeat on a bar line. A steady song keeps one tempo. A break is filled with the beats that fit, a short bar gets its own time signature, and what comes before the first downbeat becomes a short first bar. The count-in is part of the click.
+  - CSV and labels hold the song's beats without the count-in, with the ruler's bar numbers.
+  - JSON is the ground truth for the benchmark (§9.1): always the whole song at 100%, whatever the other settings.
+- **FR-X4** Export range: the whole song or the current loop region. Count-in is optional: 1 or 2 bars (4 or 8 beats without bars), placed as in playback (FR-P3). It starts the file, or lies over the intro if that is longer than the count. An exported loop without a count-in repeats without a seam in a player that loops the file: it is rendered from a moment before the loop's end, as if already playing (§6.5).
+- **FR-X5** **Export at practice speed.** When the speed isn't 100%, the export sheet offers "Export at N% speed" (on by default when the speed is below 100%). The music is time-stretched offline in a worker with the same engine and quality settings as playback, so it sounds the same. The click is rendered at the scaled beat times (`t / speed`) and is never stretched. It is stretched in segments by up to four workers at once (§6.5). MIDI and marker exports use the same scaled timing and tempo map (BPM × speed). The file name carries the speed, e.g. `Song – click mix – 75%.mp3`.
+- **FR-X6** Exports are peak-limited at −1 dBFS so they never clip: 5 ms look-ahead, 50 ms release, and unchanged samples where nothing exceeds it. In a split file each side has its own limiter, so the click doesn't duck the music. The sample rate is the source's or 44.1/48 kHz. MP3 has only 32, 44.1 and 48 kHz: other source rates become 44.1 or 48 kHz.
+- **FR-X7** Saving: desktop uses the File System Access API where available and a download otherwise. The dialog comes first, then the export is rendered with progress and Cancel, which also works while the file is written. A cancelled or failed export removes its empty file where the browser allows it. Closing the song ends its export, and closing the page during one asks first. The APK uses the Android share sheet or the Downloads folder.
 
 ### 4.7 Sessions
 - **FR-S1** Analyzed songs are saved automatically as sessions: the BeatMap, edits, click, practice and export settings, and a copy of the audio in OPFS so the session reopens without the original file. Opening a file that already has a session continues it. A song with edits that can't be saved isn't closed without asking. If the audio can't be kept (not enough storage), the edits still are, and opening the file again brings the song back. Undo starts empty in a reopened session; the list of edits (for the beats export) goes on.
@@ -280,7 +284,9 @@ interface RawBeats {
 **Fallback path, triggered only by the benchmark gate (§9.2):** a neural model (e.g. *Beat This!*) exported to ONNX and run with ONNX Runtime Web, implemented as another `BeatEngine`. It would also provide real downbeats.
 
 ### 6.5 Rendering and playback
-- **Export:** clicks are mixed straight into Float32 buffers at sample positions, so no OfflineAudioContext is needed. Rendering is deterministic and works in 10 s chunks that stream into the encoder.
+- **Export:** the music is read (and stretched) by the same code as in playback, the clicks are mixed straight into Float32 buffers at sample positions, so no OfflineAudioContext is needed. Then come the conversion to the export's rate and the limiter. Rendering is deterministic and works in 10 s chunks that stream into the encoder. WAV chunks go to the browser's blob store one by one.
+  - **Stretching in parallel:** segments of 20 s are stretched apart and joined. Rubber Band R2 works in hops and starts its phases anew at every attack, so a stretcher that starts a whole number of hop patterns into the song (`floor(hop × speed)` frames times the speed's numerator over 20; the hop is 256 frames up to 48 kHz and doubles above 48 and 96 kHz, halves at 24 kHz and below) gives the same samples as a run from the start, from the next attack on. Each segment therefore starts 3 s early, and both sides of a seam are compared. On six real songs at 50, 75 and 95% all seams were bit-identical. Where they differ (3 s without an attack), 1024 frames are crossfaded. Above 100% one worker does it.
+  - **Loops that repeat:** rendering starts up to 0.3 s before the loop's end, at a whole number of frames in the song, at its speed and at the file's rate. That moment is cut off, and the file's last 10 ms fade into it, so the end leads into the start with stretcher, limiter and ringing clicks already under way.
 - **Playback:** time-stretching runs **inside an AudioWorklet**, which holds the whole song. The Android app can't be cross-origin isolated (Capacitor's local server sends no COOP/COEP; measured on the Pixel 6 Pro), so SharedArrayBuffer ring buffers between a worker and the worklet aren't available. Worklet modules must load from same-origin URLs, because the CSP blocks blob: and data: modules.
   - **Clock and click:** one processor of our own runs Rubber Band and synthesizes the click from the BeatMap scaled by `1/speed`, in the same `process()` call and on the same frame count. The click stays sample-accurate and is never stretched. Source position p is heard at `at + (p − p₀) / speed`. Rubber Band's latency is compensated by priming: its start pad goes in and its start delay is dropped before `at`. Loops wrap inside the input feed, so the stretcher never restarts at a loop boundary.
   - **Priming:** starting or seeking primes Rubber Band: the start pad plus a few feeds (2–5 for R2). In one block that took 28–49 ms of audio-thread time on the Pixel (R2; R3 over 100 ms), long enough to drop out. So the steps are paced across a short silent lead-in, one every few render quanta, never in one block (S2).
@@ -312,8 +318,8 @@ interface SessionBody {
   original: BeatMap;            // what the analysis found
   edits: string[];              // the edits since, by label
   click: ClickSettings;
-  export: Pick<ExportSettings, "mode" | "splitClickSide" | "musicGainDb" | "clickGainDb">;
-  practice?: PracticeSettings;  // missing in songs saved before M4; the other export settings come with M5
+  export: Partial<ExportSettings>;   // songs saved before M5 have mode, side and volumes only
+  practice?: PracticeSettings;  // missing in songs saved before M4
 }
 
 interface SessionAnalysis {     // about 2 KB per second of audio
@@ -362,14 +368,14 @@ interface PracticeSettings {
 
 interface ExportSettings {
   mode: "click" | "mix" | "split";
-  splitClickSide?: "L" | "R";
-  musicGainDb: number; clickGainDb: number;
-  format: "wav16" | "wav24" | "mp3";
-  mp3Kbps?: 128 | 192 | 256 | 320;
+  splitClickSide: "L" | "R";
+  musicGainDb: number; clickGainDb: number;   // the volumes of playback
+  format: "wav16" | "wav24" | "mp3" | "midi" | "csv" | "audacity";  // one file per export
+  mp3Kbps: 128 | 192 | 256 | 320;
   range: "full" | "loop";
-  applySpeed: boolean;                     // [Q11]
+  applySpeed: boolean | null;              // [Q11]; null: not chosen, on below 100%
   sampleRate: "source" | 44100 | 48000;
-  extras: ("midi" | "csv" | "audacity" | "json")[];
+  countInBars: 0 | 1 | 2;                  // without bars: 4 beats each
 }
 ```
 
@@ -383,7 +389,7 @@ interface ExportSettings {
    - Tempo panel: BPM with ×½ and ×2 chips, Fixed/Follow toggle with the suggestion shown, meter, offset nudge.
    - Edit mode toggle: beat drag, add or delete, section split.
    - Click panel: sound, **downbeat accent switch**, levels, subdivision.
-4. **Export sheet:** mode, format, range, speed, extras, then Save or Share.
+4. **Export panel:** format, content, quality, range, count-in, speed, then Save or Share.
 
 Mobile-first layout, dark theme, large touch targets for use at the drum kit.
 
@@ -477,7 +483,7 @@ Personal-set results are also **reported per slice** (metal, rock/indie, punk, p
 | Essentia takes whole-signal input, so long songs use a lot of memory | Crash or slowness on 15-minute songs | Measured in the benchmark. Windowed analysis if needed |
 | Time-stretch CPU load causes dropouts on the Pixel 6 Pro | Playback glitches at < 100% speed | Measured in S2: the live audio thread is about 10× slower than an offline render. Mitigations: Signalsmith with split computation, `'playback'` buffers, e2e alignment guard; judge any engine change by live underruns on the Pixel |
 | A dropout early in playback on the Pixel (S2: mostly Rubber Band's priming in one block, now spread out; Signalsmith showed a few too) | One 20–40 ms gap shortly after pressing Play | **Retested in M4:** starting playback causes none any more. What is left comes from the WebView: any AudioWorklet, even an idle one, brings 1–3 underruns of 21 ms when it first runs. Pulse therefore sets it up before the audio starts and starts the audio in silence as a song opens: they then fell within the first second in 6 of 8 openings (2 of 14 before). Play pressed within about 4 s of opening can still catch one |
-| Practice-speed export is slower than NFR-4 (Rubber Band R2 renders at about 17.5× real time on the Pixel: a 4-minute song takes ~27 s at 50%) | Waiting for exports at slow speeds | Stretch the song in two workers that overlap at the seam; measure Rubber Band directly in a worker; or relax NFR-4 for practice speed (export milestone) |
+| Practice-speed export is slower than NFR-4 (one worker renders at about 17.5× real time on the Pixel: a 4-minute song takes ~27 s at 50%) | Waiting for exports at slow speeds | Built: up to four workers stretch segments that join bit for bit (§6.5); 4× faster on the desktop. **Open:** measure on the Pixel, with the memory of a 15-minute song |
 | Click and music drift apart at reduced speed | Wrong practice feel | Click scheduled in the worklet from the BeatMap with latency compensation; automated sync test |
 | Octave errors (½ or 2× tempo) | Wrong click | Candidate chips, tap-tempo hint, ×2 by midpoint interpolation for fast songs, which Essentia counts at half tempo from about 165 BPM (FR-A8) |
 | Dense metal mixes (distorted guitars, double bass, blasts) blur onsets | Beat accuracy drops in your main genre | Per-slice reporting; pulse-level consistency (FR-A9); ONNX branch if the metal slice fails |
@@ -501,7 +507,7 @@ Personal-set results are also **reported per slice** (metal, rock/indie, punk, p
 | D7 | UI framework | Svelte 5 | **decided** |
 | D8 | Downbeat accent | Switchable; default from meter confidence; beats-only fallback | **decided** |
 | D9 | Decode path | Hybrid: streaming decode (Mediabunny + WebCodecs into the analysis and playback copies) for Opus from 3 min, AAC/M4A from 4, other compressed formats from 5, and on WebKit for everything its WebCodecs decodes; `decodeAudioData` below that; WAV/AIFF parsed by Pulse (S4, M1) | **decided** (M1, thresholds measured on the Pixel) |
-| D10 | MP3 encoder | wasm-media-encoders + Pulse's gapless tag (S5: 31× real time on the Pixel); Mediabunny's encoder (43×) instead, now that D9 uses Mediabunny | **proposed**, confirmed in M5 |
+| D10 | MP3 encoder | wasm-media-encoders + Pulse's gapless tag (S5: 31× real time on the Pixel). Not Mediabunny's (43×): it needs an encoder worker of its own and an asynchronous API, to save about 2 s per 4 minutes | **decided** (M5) |
 | Q1 | Primary user | Practicing drummer or musician | **decided** |
 | Q3 | Distribution | Personal use | **decided** |
 | Q5 | Editing depth | Global + per-beat + sections | **decided** |

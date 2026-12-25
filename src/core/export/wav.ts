@@ -60,3 +60,14 @@ export function encodePcm(planes: readonly Float32Array[], bits: WavBits): Uint8
   }
   return out
 }
+
+/** The export as a WAV file, piece by piece: the header, then each chunk as it renders. */
+export async function* encodeWav(
+  chunks: AsyncIterable<readonly Float32Array[]>,
+  frames: number,
+  rate: number,
+  bits: WavBits,
+): AsyncGenerator<Uint8Array> {
+  yield wavHeader(frames, rate, 2, bits)
+  for await (const planes of chunks) yield encodePcm(planes, bits)
+}

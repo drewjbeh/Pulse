@@ -18,6 +18,16 @@
   import type { DecodedSong } from '../core/decode/sink'
   import { computePeaks, type Peaks } from '../core/waveform/peaks'
   import { beatsExport } from '../core/export/beats-json'
+  import { exportName, fileName, isAudio } from '../core/export/file-name'
+  import { audacityLabels, beatsCsv } from '../core/export/markers'
+  import { encodeMidi } from '../core/export/midi'
+  import {
+    EXPORT_DEFAULTS,
+    exportRate,
+    exportSpeed,
+    planExport,
+    type ExportOptions,
+  } from '../core/export/plan'
   import {
     loopFrom,
     loopLength,
@@ -42,10 +52,11 @@
   import type { ReanalyzeOptions } from './editor/types'
   import { releaseEngine, takeEngine, warmEngine } from './engine-warmup'
   import { collectDiagnostics, type DiagnosticGroup } from './diagnostics'
-  import { exportWav } from './export-client'
+  import { renderAudio } from './export-client'
+  import ExportPanel from './ExportPanel.svelte'
   import { importAudio } from './import'
   import { Player } from './player'
-  import { saveFile } from './save'
+  import { chooseTarget } from './save'
   import SessionList from './sessions/SessionList.svelte'
   import { onBack } from '../platform/back'
   import { ownFile } from '../platform/picked-file'
@@ -123,16 +134,16 @@
   let sound = $state<ClickSound>('woodblock')
   let musicDb = $state(DEFAULT_MUSIC_DB)
   let clickDb = $state(DEFAULT_CLICK_DB)
-  let exportMode = $state<'click' | 'mix' | 'split'>('mix')
-  let splitSide = $state<'L' | 'R'>('L')
+  let exportOptions = $state<ExportOptions>({ ...EXPORT_DEFAULTS })
   // Practice (SPEC §4.4). The chosen region is kept as it is; what plays is snapped to the bars.
   let speed = $state(1)
   let countInBars = $state<PracticeSettings['countInBars']>(0)
   let loopRegion = $state.raw<LoopRegion | null>(null)
   let loopOn = $state(false)
   let playMessage = $state<string | null>(null)
-  let exporting = $state(false)
-  let exportMessage = $state<string | null>(null)
+  /** The export that runs, for the open song. */
+  let exporting = $state<{ progress: number; abort: AbortController } | null>(null)
+  let exportMessage = $state<{ text: string; warn: boolean } | null>(null)
 
   // Saved songs (SPEC §4.7): the home screen's list, and the open song's session. Every change of
   // the open song is saved a moment later, or at once when the page is hidden or closed.
@@ -202,12 +213,7 @@
 
   const settings = (): SongSettings => ({
     click: { sound, levels, subdivision, accentDownbeat: accent },
-    export: {
-      mode: exportMode,
-      splitClickSide: splitSide,
-      musicGainDb: musicDb,
-      clickGainDb: clickDb,
-    },
+    export: { ...exportOptions, musicGainDb: musicDb, clickGainDb: clickDb },
     practice: { ...(loopRegion && { loop: loopRegion }), loopOn, speed, countInBars },
   })
 
@@ -377,6 +383,11 @@
    */
   async function reanalyze({ method, tempoHint, keepEdits }: ReanalyzeOptions) {
     if (!sourceFile || !history || reanalyzing || busy) return
+    if (exporting) {
+      // Both at once would take a long song over NFR-6.
+      reanalyzeMessage = 'An export is running: wait for it or cancel it first.'
+      return
+    }
     const file = sourceFile
     reanalyzeMessage = null
     reanalyzing = 'Decoding …'
@@ -554,8 +565,11 @@
     loopOn = false
     playMessage = null
     editMessage = null
-    exporting = false
+    exporting?.abort.abort(new Error('the song was closed'))
+    exporting = null
     exportMessage = null
+    // The kind of file is a habit; what goes into it belongs to the song.
+    exportOptions = { ...exportOptions, range: 'full', applySpeed: null, countInBars: 0 }
     reanalyzeMessage = null
     saved = false
     saveMessage = null
@@ -727,10 +741,10 @@
     sound = body.click.sound
     subdivision = body.click.subdivision
     accent = body.click.accentDownbeat
-    exportMode = body.export.mode
-    splitSide = body.export.splitClickSide ?? 'L'
-    musicDb = body.export.musicGainDb
-    clickDb = body.export.clickGainDb
+    const { musicGainDb, clickGainDb, ...options } = body.export
+    musicDb = musicGainDb
+    clickDb = clickGainDb
+    exportOptions = { ...EXPORT_DEFAULTS, ...options }
     const { practice } = body
     speed = stepSpeed(practice?.speed ?? 1, 0)
     countInBars = practice?.countInBars ?? 0
@@ -792,36 +806,64 @@
     position = current.position
   }
 
+  /** Exports what the panel says (SPEC §4.6): where to first, then the file. */
   async function exportSong() {
-    if (!song) return
-    // Rendering takes a while: the name and message belong to this song, even if it is closed.
+    if (!song || !beatMap || exporting || reanalyzing || busy) return
+    // The export is of this moment, whatever changes while it runs.
     const exported = song
-    const label = { click: 'click', mix: 'click mix', split: `click ${splitSide} split` }[
-      exportMode
-    ]
-    const name = `${title} – ${label}.wav`
-    exporting = true
-    exportMessage = null
-    try {
-      const { wav, renderMs } = await exportWav(song, {
-        events,
-        sound,
-        levels,
-        mode: exportMode,
-        splitClickSide: splitSide,
-        musicGainDb: musicDb,
-        clickGainDb: clickDb,
-        bits: 16,
-      })
-      await saveFile(wav, name)
-      if (song === exported)
-        exportMessage = `Exported (${(wav.size / 1e6).toFixed(1)} MB, rendered in ${renderMs} ms).`
-    } catch (error) {
-      if (song === exported) exportMessage = `Export failed: ${messageOf(error)}`
-      else homeMessage = { text: `Exporting “${name}” failed: ${messageOf(error)}`, warn: true }
-    } finally {
-      if (song === exported) exporting = false
+    const options = { ...exportOptions }
+    const { format, mode } = options
+    const used = exportSpeed(options.applySpeed, speed)
+    const range = options.range === 'loop' ? loop : null
+    const rate = exported.sourceRate
+    const plan = planExport({
+      map: beatMap,
+      played,
+      clicks: events,
+      accentDownbeat: accent,
+      rate,
+      songFrames: exported.frames,
+      loop: range,
+      speed: used,
+      countInBars: options.countInBars,
+    })
+    const mix = {
+      mode,
+      splitClickSide: options.splitClickSide,
+      musicGainDb: musicDb,
+      clickGainDb: clickDb,
+      levels,
     }
+    const usedSound = sound
+    const name = exportName(title, options, { loop: range !== null, speed: used })
+    const render = async (signal: AbortSignal): Promise<Blob> => {
+      if (isAudio(format)) {
+        const request = {
+          plan,
+          playback: mode === 'click' ? [] : exported.playback,
+          sound: usedSound,
+          mix,
+          format,
+          mp3Kbps: options.mp3Kbps,
+          rate: exportRate(options, rate),
+        }
+        const onProgress = (done: number) => exporting && (exporting.progress = done)
+        return renderAudio(request, { signal, onProgress })
+      }
+      if (format === 'csv') return new Blob([beatsCsv(plan.beats)], { type: 'text/csv' })
+      if (format === 'audacity') return new Blob([audacityLabels(plan.beats)])
+      const midi = encodeMidi({
+        title,
+        beats: [...plan.countIn, ...plan.beats],
+        closing: plan.closing,
+        clicks: plan.clicks,
+        durationSec: plan.frames / rate,
+        sound: usedSound,
+        levels,
+      })
+      return new Blob([midi], { type: 'audio/midi' })
+    }
+    await saveExport(name, render)
   }
 
   /**
@@ -829,7 +871,7 @@
    * edits since: the ground truth for gate B (plan M3).
    */
   async function exportBeats() {
-    if (!history || !sourceFile) return
+    if (!history || !sourceFile || exporting) return
     const data = beatsExport(
       {
         title,
@@ -839,14 +881,51 @@
       history,
       new Date(),
     )
-    const blob = new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' })
+    const text = JSON.stringify(data, null, 1)
+    await saveExport(
+      fileName(title, ' – beats.json'),
+      async () => new Blob([text], { type: 'application/json' }),
+    )
+  }
+
+  /**
+   * Asks where to save `name`, then makes the file and saves it. Closing the song or Cancel ends
+   * it; what happened is said where the user is by then.
+   */
+  async function saveExport(name: string, render: (signal: AbortSignal) => Promise<Blob>) {
+    const abort = new AbortController()
+    const { signal } = abort
+    const from = song
+    const say = (text: string, warn = false) => {
+      if (song === from) exportMessage = { text, warn }
+      else homeMessage = { text, warn }
+    }
+    exporting = { progress: 0, abort }
+    exportMessage = null
     try {
-      await saveFile(blob, `${title} – beats.json`)
-      exportMessage = `Exported ${data.clicks.length} beats as JSON.`
+      const target = await chooseTarget(name)
+      if (!target) return
+      try {
+        const file = await render(signal)
+        signal.throwIfAborted()
+        if (await target.save(file, signal)) say(`Exported “${name}” (${size(file.size)}).`)
+        else say('The share sheet was closed.')
+      } catch (error) {
+        const removed = (await target.discard()) ? ' The empty file was removed.' : ''
+        if (signal.reason === CANCELLED) say(`Export cancelled.${removed}`)
+        else say(`Exporting “${name}” failed: ${reasonOf(error)}.${removed}`, true)
+      }
     } catch (error) {
-      exportMessage = `Export failed: ${messageOf(error)}`
+      say(`Exporting “${name}” failed: ${reasonOf(error)}.`, true) // no dialog
+    } finally {
+      // Not the export of a song opened since.
+      if (exporting?.abort === abort) exporting = null
     }
   }
+
+  const CANCELLED = new Error('cancelled')
+  const size = (bytes: number) =>
+    bytes < 1e5 ? `${Math.max(1, Math.round(bytes / 1e3))} KB` : `${(bytes / 1e6).toFixed(1)} MB`
 
   /** Reloads into the new version, unless that would lose edits: the page then says so. */
   async function updateApp() {
@@ -854,9 +933,9 @@
     else leaving = reloadWithUpdate
   }
 
-  /** Closing the page with edits that can't be saved: the browser asks first. */
+  /** Closing the page with edits that can't be saved, or during an export: the browser asks first. */
   function beforeUnload(event: BeforeUnloadEvent) {
-    if (saveMessage !== null && editedNow()) event.preventDefault()
+    if (exporting || (saveMessage !== null && editedNow())) event.preventDefault()
   }
 
   const percent = $derived(Math.round(speed * 100))
@@ -869,7 +948,9 @@
 <div class="update" class:visible={$updateReady} role="status">
   {#if $updateReady}
     A new version of Pulse is ready.
-    <button type="button" onclick={() => void updateApp()}>Reload</button>
+    <button type="button" onclick={() => void updateApp()} disabled={exporting !== null}>
+      Reload
+    </button>
   {/if}
 </div>
 
@@ -1249,32 +1330,19 @@
         onselectbeat={(index) => (selectedBeat = index)}
       />
 
-      <h3>Export WAV</h3>
-      <div class="controls">
-        <label>
-          <select bind:value={exportMode} aria-label="Export">
-            <option value="mix">Click and music mixed</option>
-            <option value="click">Click only</option>
-            <option value="split">Split: click on one side</option>
-          </select>
-        </label>
-        {#if exportMode === 'split'}
-          <label>
-            Click on
-            <select bind:value={splitSide}>
-              <option value="L">left</option>
-              <option value="R">right</option>
-            </select>
-          </label>
-        {/if}
-        <button type="button" onclick={exportSong} disabled={exporting}>
-          {exporting ? 'Exporting …' : 'Export'}
-        </button>
-      </div>
-      <div class="controls">
-        <button type="button" class="ghost" onclick={exportBeats}>Export beats (JSON)</button>
-      </div>
-      {#if exportMessage}<p class="hint" role="status">{exportMessage}</p>{/if}
+      <ExportPanel
+        bind:options={exportOptions}
+        {loop}
+        {speed}
+        songRate={song?.sourceRate ?? 44_100}
+        {beatsOnly}
+        progress={exporting?.progress ?? null}
+        blocked={reanalyzing !== null}
+        message={exportMessage}
+        onexport={() => void exportSong()}
+        oncancel={() => exporting?.abort.abort(CANCELLED)}
+        onexportbeats={() => void exportBeats()}
+      />
     </section>
   {/if}
 

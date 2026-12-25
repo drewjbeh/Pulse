@@ -30,7 +30,7 @@ test('opens a song, finds its beat and bars, plays it and exports the click', as
   await page.evaluate(() => {
     ;(window as Window & { showSaveFilePicker?: unknown }).showSaveFilePicker = undefined
   })
-  await page.locator('select[aria-label=Export]').selectOption('click')
+  await page.getByRole('combobox', { name: 'Content' }).selectOption('click')
   const [download] = await Promise.all([
     page.waitForEvent('download'),
     page.getByRole('button', { name: 'Export', exact: true }).click(),

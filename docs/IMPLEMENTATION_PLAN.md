@@ -186,6 +186,8 @@ Open: your own hands-on pass, then gate B.
   - export ≡ playback check (the offline render of a section matches the worklet output within tolerance);
   - NFR-4 timings on the Pixel.
 
+**Status 2026-12-25:** built (SPEC v0.21); the Pixel check is open. ✅ `core/export/`: `plan.ts` (range, count-in, speed: one timeline for audio and data), `render.ts`, `limiter.ts`, `segments.ts` (stretching in several workers, joined bit for bit), `mp3.ts`, `midi.ts`, `markers.ts`. ✅ Panel with progress and Cancel (`app/ExportPanel.svelte`), save dialog before rendering. ✅ Tests: export ≡ playback to 1e-6 at 50, 75, 100 and 125%; MP3 ≡ WAV aligned to the sample in Chromium and WebKit; MIDI read back with `midi-file`. ✅ Reviewed; 17 findings fixed (loop seam at other speeds and rates, hop pattern at other sample rates, MIDI loop end and tempo map, Cancel and song changes during an export). ✅ Desktop, 4-minute stereo song: WAV 0.4 s (NFR-4: 3 s), MP3 320 kbps 2.6 s, WAV at 50% 3.6 s. **Open on the Pixel:** NFR-4 at 100% and 50%, how many workers help, memory with a 15-minute song (NFR-6), share sheet with the new formats, playing during an export.
+
 ---
 
 ### M6 — Sessions and storage · **S–M**

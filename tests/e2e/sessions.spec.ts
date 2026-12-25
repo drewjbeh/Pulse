@@ -116,6 +116,10 @@ test('a song comes back after a reload, with its edits, settings and audio', asy
   await page.getByRole('combobox', { name: 'Count-in' }).selectOption('2')
   await page.getByRole('button', { name: 'Loop', exact: true }).click()
   await page.getByRole('button', { name: 'Loop', exact: true }).click() // off, but remembered
+  await page.getByRole('combobox', { name: 'Format' }).selectOption('mp3')
+  await page.getByRole('combobox', { name: 'Quality' }).selectOption('192')
+  await page.getByRole('combobox', { name: 'Range' }).selectOption('loop')
+  await page.getByRole('checkbox', { name: 'At 95% speed' }).uncheck()
   await page.getByRole('button', { name: '+10 ms' }).click()
   await page.reload() // at once: the last edits are saved as the page closes
 
@@ -129,6 +133,10 @@ test('a song comes back after a reload, with its edits, settings and audio', asy
   await expect(page.locator('.speed output')).toHaveText('95%')
   await expect(page.getByRole('combobox', { name: 'Count-in' })).toHaveValue('2')
   await expect(page.getByText(/^\s*Loop off: \S+\s+\(4 bars\)/)).toBeVisible()
+  await expect(page.getByRole('combobox', { name: 'Format' })).toHaveValue('mp3')
+  await expect(page.getByRole('combobox', { name: 'Quality' })).toHaveValue('192')
+  await expect(page.getByRole('combobox', { name: 'Range' })).toHaveValue('loop')
+  await expect(page.getByRole('checkbox', { name: 'At 95% speed' })).not.toBeChecked()
   await expect(page.locator('canvas')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled()
 

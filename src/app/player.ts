@@ -5,14 +5,8 @@ import type { ClickLevels } from '../core/click/render'
 import { clickSamples } from '../core/click/sounds'
 import type { DecodedSong } from '../core/decode/sink'
 import { packClicks } from '../core/practice/clicks'
-import type { LoopRegion, StartPlan } from '../core/practice/loop'
-import {
-  sourceAt,
-  startInLoop,
-  withRun,
-  type LoopFrames,
-  type Timeline,
-} from '../core/practice/timeline'
+import { loopFrames, type LoopRegion, type StartPlan } from '../core/practice/loop'
+import { sourceAt, startInLoop, withRun, type Timeline } from '../core/practice/timeline'
 import practiceUrl from '../playback/practice.worklet.ts?worker&url'
 import { PRACTICE_PROCESSOR, type PracticeMessage, type PracticeReply } from '../playback/protocol'
 import { heardTime } from './clock'
@@ -211,17 +205,9 @@ export class Player {
       })
   }
 
-  private frames(loop: LoopRegion | null): LoopFrames | null {
-    if (!loop) return null
-    const { sampleRate } = this.context
-    // A bar nudged to before 0 begins with silence: cut off, its downbeat would be missing.
-    const start = Math.round(loop.start * sampleRate)
-    const end = Math.min(this.song.frames, Math.round(loop.end * sampleRate))
-    return end > start ? { start, end } : null
-  }
-
   private get settings() {
-    return { speed: this.practice.speed, loop: this.frames(this.practice.loop) }
+    const { speed, loop } = this.practice
+    return { speed, loop: loop && loopFrames(loop, this.context.sampleRate, this.song.frames) }
   }
 
   /**

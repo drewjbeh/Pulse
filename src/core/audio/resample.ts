@@ -9,9 +9,15 @@
  * 0.87 ×, and content that would alias attenuated by 70 dB or more.
  */
 
-/** Taps either side of the centre, at the input rate when upsampling. */
-const HALF_TAPS = 16
-const CUTOFF = 0.9
+export interface ResampleQuality {
+  /** Taps either side of the centre, at the input rate when upsampling. */
+  halfTaps: number
+  /** Middle of the filter's slope, as a share of the lower Nyquist frequency. */
+  cutoff: number
+}
+const ANALYSIS: ResampleQuality = { halfTaps: 16, cutoff: 0.9 }
+/** For listening: flat to about 0.89 × the lower Nyquist frequency (19.6 kHz at 44.1 kHz). */
+export const LISTENING: ResampleQuality = { halfTaps: 48, cutoff: 0.947 }
 const KAISER_BETA = 8
 /** Above this many phases (odd rate pairs), coefficients are computed per output sample. */
 const MAX_TABLE_PHASES = 2048
@@ -57,15 +63,16 @@ export class StreamResampler {
   constructor(
     readonly fromRate: number,
     readonly toRate: number,
+    { halfTaps, cutoff }: ResampleQuality = ANALYSIS,
   ) {
     if (!(fromRate > 0 && toRate > 0) || !Number.isInteger(fromRate) || !Number.isInteger(toRate))
       throw new Error(`bad rates ${fromRate} → ${toRate}`)
     const g = gcd(fromRate, toRate)
     this.up = toRate / g
     this.down = fromRate / g
-    // Lowpass at CUTOFF × the lower Nyquist, in cycles per input sample (× 2: relative to Nyquist).
-    this.cutoff = CUTOFF * Math.min(1, this.up / this.down)
-    this.half = Math.ceil(HALF_TAPS / Math.min(1, this.up / this.down))
+    // Lowpass at `cutoff` × the lower Nyquist, in cycles per input sample (× 2: relative to Nyquist).
+    this.cutoff = cutoff * Math.min(1, this.up / this.down)
+    this.half = Math.ceil(halfTaps / Math.min(1, this.up / this.down))
     this.table = this.up <= MAX_TABLE_PHASES ? this.buildTable() : null
     this.history = new Float32Array(this.half - 1)
     this.historyStart = -(this.half - 1)

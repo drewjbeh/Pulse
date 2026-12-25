@@ -101,14 +101,18 @@ export interface PracticeSettings {
 
 export interface ExportSettings {
   mode: 'click' | 'mix' | 'split'
-  splitClickSide?: 'L' | 'R'
+  /** Split mode: the side that gets the click. */
+  splitClickSide: 'L' | 'R'
   musicGainDb: number
   clickGainDb: number
-  format: 'wav16' | 'wav24' | 'mp3'
-  mp3Kbps?: 128 | 192 | 256 | 320
+  /** One file per export: audio, or the beats as data (FR-X2, FR-X3). */
+  format: 'wav16' | 'wav24' | 'mp3' | 'midi' | 'csv' | 'audacity'
+  mp3Kbps: 128 | 192 | 256 | 320
+  /** 'loop' is the whole song while there is no loop. */
   range: 'full' | 'loop'
-  /** Render at practice speed (FR-X5). */
-  applySpeed: boolean
+  /** At practice speed (FR-X5). Null: not chosen, so only when it is below 100%. */
+  applySpeed: boolean | null
   sampleRate: 'source' | 44100 | 48000
-  extras: ('midi' | 'csv' | 'audacity' | 'json')[]
+  /** As PracticeSettings.countInBars. */
+  countInBars: 0 | 1 | 2
 }

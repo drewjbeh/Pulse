@@ -69,18 +69,25 @@ const playhead = async (page: Page) => {
   return Number(minutes) * 60 + Number(seconds)
 }
 
-test('the shipped worklet keeps clicks and stretched music together', async ({ page }) => {
-  await hook(page)
-  await page.goto('/')
-  await openGroove(page)
-  await expect
-    .poll(() => page.evaluate(() => Boolean((window as unknown as { hooks: Hooks }).hooks.module)))
-    .toBe(true)
+for (const speed of [0.5, 0.75, 1])
+  test(`the shipped worklet keeps clicks and music together at ${speed}`, async ({ page }) => {
+    await hook(page)
+    await page.goto('/')
+    await openGroove(page)
+    await expect
+      .poll(() =>
+        page.evaluate(() => Boolean((window as unknown as { hooks: Hooks }).hooks.module)),
+      )
+      .toBe(true)
 
-  const rate = 44_100
-  const track = renderDrumTrack({ bpm: 120, durationSec: 6, sampleRate: rate, offbeatHats: false })
-  const source = measureAlignment(track.samples, rate, track.beats)
-  for (const speed of [0.5, 0.75, 1]) {
+    const rate = 44_100
+    const track = renderDrumTrack({
+      bpm: 120,
+      durationSec: 6,
+      sampleRate: rate,
+      offbeatHats: false,
+    })
+    const source = measureAlignment(track.samples, rate, track.beats)
     const seconds = 6 / speed + 0.5
     const result = await page.evaluate(
       async ({ samples, beats, speed, rate, seconds }) => {
@@ -163,8 +170,7 @@ test('the shipped worklet keeps clicks and stretched music together', async ({ p
     expect(alignment.matched, `${speed}`).toBe(alignment.expected)
     expect(Math.abs(alignment.medianMs), `${speed}`).toBeLessThan(10)
     expect(alignment.p95AbsMs, `${speed}`).toBeLessThan(20)
-  }
-})
+  })
 
 test('pressing Play twice while the audio starts plays the song once', async ({ page }) => {
   await hook(page)

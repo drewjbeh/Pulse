@@ -1,7 +1,8 @@
 import { median } from '../audio/alignment'
 import { sectionAt } from '../beatmap/edit'
-import type { BeatMap, PracticeSettings } from '../beatmap/types'
+import type { BeatMap, Meter, PracticeSettings } from '../beatmap/types'
 import type { ClickEvent, PlayedBeat } from '../click/events'
+import type { LoopFrames } from './timeline'
 
 /**
  * Loops and count-ins on the song's bars (SPEC FR-P1, FR-P3); on its beats where a section has no
@@ -13,12 +14,15 @@ export interface LoopRegion {
   end: number
 }
 
-/** Beats per bar where this beat is played; null without bars. */
-function beatsPerBar(map: BeatMap, beat: PlayedBeat): number | null {
+/** The meter where this beat is played; null without bars. */
+export function meterAt(map: BeatMap, beat: PlayedBeat): Meter | null {
   if (beat.barPos === null) return null
   // Sections are in tracked time, without the nudge; a grid beat may round to just before one.
-  return map.sections[sectionAt(map, beat.t - map.offsetMs / 1000 + 1e-3)]?.meter?.num ?? null
+  return map.sections[sectionAt(map, beat.t - map.offsetMs / 1000 + 1e-3)]?.meter ?? null
 }
+
+/** Beats per bar where this beat is played; null without bars. */
+const beatsPerBar = (map: BeatMap, beat: PlayedBeat) => meterAt(map, beat)?.num ?? null
 
 /** Where a loop can start or end: downbeats, every beat without bars, and the last bar's end. */
 export function loopPoints(
@@ -86,6 +90,14 @@ function pointBefore(points: readonly number[], t: number): number {
   )
 }
 
+/** A snapped loop in whole frames of the song; null if nothing of it is inside the song. */
+export function loopFrames(loop: LoopRegion, rate: number, songFrames: number): LoopFrames | null {
+  // A bar nudged to before 0 begins with silence: cut off, its downbeat would be missing.
+  const start = Math.round(loop.start * rate)
+  const end = Math.min(songFrames, Math.round(loop.end * rate))
+  return end > start ? { start, end } : null
+}
+
 /** "4 bars", "1 beat": the length of a snapped loop. */
 export function loopLength(played: readonly PlayedBeat[], loop: LoopRegion): string {
   const inside = played.filter((beat) => beat.t >= loop.start - 1e-6 && beat.t < loop.end - 1e-6)
@@ -109,6 +121,26 @@ function beatPeriod(played: readonly PlayedBeat[], index: number, count: number)
   return median(played.slice(from + 1, until + 1).map((beat, i) => beat.t - played[from + i]!.t))
 }
 
+/** The kind of click a beat gets (FR-C5). */
+export const clickKind = ({ barPos }: PlayedBeat, accentDownbeat: boolean) =>
+  accentDownbeat && barPos === 1 ? 'downbeat' : 'beat'
+
+/** `countInBeats` as clicks. */
+export function startPlan(
+  position: number,
+  settings: Pick<PracticeSettings, 'countInBars'>,
+  loop: LoopRegion | null,
+  map: BeatMap,
+  played: readonly PlayedBeat[],
+  accentDownbeat: boolean,
+): StartPlan {
+  const { from, beats } = countInBeats(position, settings, loop, map, played)
+  return {
+    from,
+    countIn: beats.map((beat) => ({ t: beat.t, kind: clickKind(beat, accentDownbeat) })),
+  }
+}
+
 /**
  * The start for pressing Play at `position`. With a loop, a position outside it moves to its
  * start. With a count-in, playback starts on the bar at `position` (or the beat, without bars),
@@ -117,16 +149,15 @@ function beatPeriod(played: readonly PlayedBeat[], index: number, count: number)
  * into the next beat, over the music if that is further away; after the last one, into
  * `position` itself.
  */
-export function startPlan(
+export function countInBeats(
   position: number,
   { countInBars }: Pick<PracticeSettings, 'countInBars'>,
   loop: LoopRegion | null,
   map: BeatMap,
   played: readonly PlayedBeat[],
-  accentDownbeat: boolean,
-): StartPlan {
+): { from: number; beats: PlayedBeat[] } {
   let from = loop && !(position >= loop.start && position < loop.end) ? loop.start : position
-  if (!countInBars || played.length < 2) return { from, countIn: [] }
+  if (!countInBars || played.length < 2) return { from, beats: [] }
 
   const barIndex = played.findLastIndex((beat) => startsBar(beat) && beat.t <= from + EARLY_SEC)
   const bar = played[barIndex]
@@ -143,11 +174,10 @@ export function startPlan(
   const num = beatsPerBar(map, target)
   const count = countInBars * (num ?? 4)
   const period = beatPeriod(played, index === -1 ? last : index, num ?? 4)
-  const countIn = Array.from({ length: count }, (_, i): ClickEvent => {
+  const beats = Array.from({ length: count }, (_, i): PlayedBeat => {
     const before = count - i
-    const down =
-      num !== null && (((target.barPos! - 1 - before) % num) + num) % num === 0 && accentDownbeat
-    return { t: target.t - before * period, kind: down ? 'downbeat' : 'beat' }
+    const barPos = num && ((((target.barPos! - 1 - before) % num) + num) % num) + 1
+    return { t: target.t - before * period, barPos }
   })
-  return { from, countIn }
+  return { from, beats }
 }
