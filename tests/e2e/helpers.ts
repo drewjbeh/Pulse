@@ -1,4 +1,6 @@
-import type { BrowserContext, Page } from '@playwright/test'
+import { expect, type BrowserContext, type Page } from '@playwright/test'
+import { renderDrumTrack } from '../../src/core/audio/synth'
+import { encodePcm, wavHeader } from '../../src/core/export/wav'
 
 /**
  * Records every request and WebSocket whose origin differs from the app's (SPEC NFR-1). Listens
@@ -23,4 +25,22 @@ export async function serviceWorkerReady(page: Page): Promise<void> {
   await page.evaluate(async () => {
     await navigator.serviceWorker.ready
   })
+}
+
+/** A synthetic 4/4 groove as a WAV, so no personal files are needed. */
+export function grooveWav(bpm: number) {
+  const track = renderDrumTrack({ bpm, durationSec: 24, pickupBeats: 1, downbeatKickGain: 1.8 })
+  const header = wavHeader(track.samples.length, track.sampleRate, 1, 16)
+  const data = encodePcm([track.samples], 16)
+  return { buffer: Buffer.concat([header, data]), beats: track.beats.length }
+}
+
+export async function openGroove(page: Page, song = grooveWav(126)) {
+  await page.setInputFiles('input[type=file]', {
+    name: 'groove.wav',
+    mimeType: 'audio/wav',
+    buffer: song.buffer,
+  })
+  await expect(page.locator('#song-title')).toHaveText('groove', { timeout: 60_000 })
+  return song
 }

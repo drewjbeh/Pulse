@@ -1,5 +1,6 @@
 import { Directory, Filesystem } from '@capacitor/filesystem'
 import { Share } from '@capacitor/share'
+import { safeFileName } from '../core/export/file-name'
 import { isNativeApp } from '../platform/runtime'
 
 /**
@@ -40,7 +41,8 @@ type SavePicker = (options: {
   createWritable(): Promise<{ write(data: Blob): Promise<void>; close(): Promise<void> }>
 }>
 
-export async function saveFile(file: Blob, name: string): Promise<void> {
+export async function saveFile(file: Blob, title: string): Promise<void> {
+  const name = safeFileName(title)
   if (isNativeApp()) return saveNative(file, name)
   const picker = (window as Window & { showSaveFilePicker?: SavePicker }).showSaveFilePicker
   if (picker) {

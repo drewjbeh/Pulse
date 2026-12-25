@@ -179,3 +179,12 @@ export interface ExportRequest {
 export type ExportResponse =
   | { type: 'exported'; id: number; wav: ArrayBuffer; renderMs: number }
   | { type: 'error'; id: number; message: string }
+
+/** audio-store.worker.ts: one request per worker. */
+export interface StoreAudioRequest {
+  folder: string
+  name: string
+  file: Blob
+}
+
+export type StoreAudioResponse = { ok: true } | { ok: false; full: boolean; message: string }

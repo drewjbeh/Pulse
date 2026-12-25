@@ -20,6 +20,7 @@ const found: BeatMap = {
   meterConfidence: 0,
   phaseConfidence: 0,
 }
+const song = { title: 'Song', fileName: 'song.mp3', fingerprint: '12-ab' }
 const at = new Date('2026-12-24T10:00:00Z')
 
 describe('beatsExport', () => {
@@ -27,8 +28,9 @@ describe('beatsExport', () => {
     const history = new EditHistory(found)
     history.apply('×2', (m) => scaleTempo(m, 2))
     history.apply('Nudge 10 ms', (m) => nudge(m, 10))
-    const data = beatsExport('Song', history, at)
+    const data = beatsExport(song, history, at)
     expect(data.exportedAt).toBe('2026-12-24T10:00:00.000Z')
+    expect(data).toMatchObject(song)
     expect(data.edits).toEqual(['×2', 'Nudge 10 ms'])
     expect(data.beatMap).toBe(history.current)
     expect(data.clicks.map((c) => c.t)).toEqual([0.51, 0.76, 1.01, 1.26, 1.51, 1.76, 2.01])
@@ -40,7 +42,7 @@ describe('beatsExport', () => {
     const history = new EditHistory(found)
     history.apply('×2', (m) => scaleTempo(m, 2))
     history.undo()
-    const data = beatsExport('Song', history, at)
+    const data = beatsExport(song, history, at)
     expect(data.edits).toEqual([])
     expect(data.clicks).toEqual(data.analysis!.clicks)
   })

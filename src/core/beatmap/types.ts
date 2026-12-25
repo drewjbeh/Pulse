@@ -109,16 +109,3 @@ export interface ExportSettings {
   sampleRate: 'source' | 44100 | 48000
   extras: ('midi' | 'csv' | 'audacity' | 'json')[]
 }
-
-export interface Session {
-  id: string
-  title: string
-  /** OPFS path of the stored audio copy. */
-  audioRef: string
-  createdAt: number
-  openedAt: number
-  beatMap: BeatMap
-  click: ClickSettings
-  practice: PracticeSettings
-  export: ExportSettings
-}

@@ -50,7 +50,7 @@ describe('EditHistory', () => {
   })
 
   it('keeps at least 100 steps (FR-E7), dropping the oldest past its limit', () => {
-    const history = new EditHistory(start, 150)
+    const history = new EditHistory(start, undefined, 150)
     for (let i = 0; i < 160; i++) history.apply('step', (m) => nudge(m, 1))
     let undone = 0
     while (history.canUndo) {

@@ -1,11 +1,12 @@
 # Pulse — Technical Specification
 
-**Status:** v0.17 · 2026-12-14 · ready for implementation; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
+**Status:** v0.18 · 2026-12-25 · ready for implementation; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
 **Scope:** Offline smart metronome for practicing musicians. It detects tempo, beats and downbeats in an audio file, builds a click track that follows them, lets you practice with it (loop, slow down, count-in), and exports the click alone or mixed with the original audio.
 
 > Items tagged **[D#]** are confirmed decisions; **[Q#]** are still open. See §12.
 
 ### Changelog
+- **v0.18:** Saved songs (M6, FR-S1–S3), built before M4 so corrections for gate B can't be lost. A session is saved a quarter of a second after each change, and at once when the page is hidden or closed. Safari drops the database writes of a closing page, so what isn't saved by then also goes to localStorage, and from there to the database at the next start. It keeps the analysis too, so reopening a song only decodes it again. A failed save is tried again until it succeeds, and a song whose edits can't be saved stays open until the user chooses to leave without saving. A file Pulse knows (by its size and a hash of both ends and 32 pieces in between) continues its session; that is also how a song whose audio copy is missing is relinked. A song can be open in one tab at a time. §7's session model updated to what is stored.
 - **v0.17:** Editing on the phone (first hands-on pass). A touch on the waveform moves the playhead unless *Edit beats* is chosen: in a whole-song view the beats lie a few pixels apart, and a tap meant for the playhead grabbed a beat (FR-E4). Each section has its own downbeat shift and ×½ ×2, for a bar that moves after a break (FR-E5).
 - **v0.16:** Re-tracking for Beat This! (M3, `docs/bench/2026-12-13-m3-retrack.md`). Its peak picking clicked two or three times within a beat where the model was unsure, and its downbeats came and went (*Nomad*, *Laid to Rest*). Pulse now re-tracks on the model's frame activations: dynamic programming over the beat activation plus a drum-onset envelope, and a bar tracker over the downbeat activation (FR-A3, FR-A9). GTZAN: Acc2 96.2% (gate A passes), beat F 0.890, downbeat F 0.771. The phase confidence is now the downbeat clarity, so the accent starts on less often (75% of GTZAN), but when it is on it is more often right. The tap-tempo hint also picks ×2/3 or ×3/2 of the model's level (FR-A6): triplet feel can make the model count quarter-note triplets, and choosing that level from the drums broke more songs than it fixed. The ×2/3 and ×3/2 tempo chips re-track the same way, instantly (FR-E3).
 - **v0.15:** Beat This! memory work (`docs/bench/2026-12-11-m2b-beat-this.md`): 1000-frame chunks and ONNX Runtime's `simple` buffer cache cut the app process's GPU peak from 2.1 to about 1.0 GB for a 4-minute song, for 0.002 of beat F (GTZAN 0.883). **Q16 decided: NFR-6 restated** as a measured budget on the Pixel 6 Pro, < 1.2 GB renderer and < 1.1 GB app process for 15 minutes (measured 1 100 / 1 041 MB). Memory now counts the app process too, where WebView's GPU work runs on Android.
@@ -149,7 +150,7 @@
 - **FR-X7** Saving: desktop uses the File System Access API where available and a download otherwise. The APK uses the Android share sheet or the Downloads folder.
 
 ### 4.7 Sessions
-- **FR-S1** Analyzed songs are saved automatically as sessions: the BeatMap, edits, click, practice and export settings, and a copy of the audio in OPFS so the session reopens without the original file.
+- **FR-S1** Analyzed songs are saved automatically as sessions: the BeatMap, edits, click, practice and export settings, and a copy of the audio in OPFS so the session reopens without the original file. Opening a file that already has a session continues it. A song with edits that can't be saved isn't closed without asking. If the audio can't be kept (not enough storage), the edits still are, and opening the file again brings the song back. Undo starts empty in a reopened session; the list of edits (for the beats export) goes on.
 - **FR-S2** A session list on the home screen showing title, BPM, meter and last opened. Sessions can be renamed and deleted.
 - **FR-S3** A storage-usage display, with a warning when the browser or device quota gets close.
 
@@ -288,15 +289,32 @@ interface RawBeats {
 ## 7. Data model
 
 ```ts
-interface Session {
-  id: string;
+// A session is three IndexedDB records and an audio file (core/session/session.ts), so the list
+// stays quick to read and an edit rewrites only the first two.
+interface SessionSummary {      // the list's row
+  id: string;                   // also the audio copy's name in OPFS (songs/<id>)
   title: string;
-  audioRef: string;            // OPFS path
+  file: { name: string; type: string; size: number; fingerprint: string };
+  format: string; durationSec: number;
+  audio: boolean;               // whether Pulse has a copy of the audio
   createdAt: number; openedAt: number;
+  bpm: number; meter: { num: number; den: number } | null;
+}
+
+interface SessionBody {
+  id: string;
   beatMap: BeatMap;
+  original: BeatMap;            // what the analysis found
+  edits: string[];              // the edits since, by label
   click: ClickSettings;
-  practice: PracticeSettings;
-  export: ExportSettings;
+  export: Pick<ExportSettings, "mode" | "splitClickSide" | "musicGainDb" | "clickGainDb">;
+  // practice: PracticeSettings with M4; the other export settings with M5
+}
+
+interface SessionAnalysis {     // about 2 KB per second of audio
+  id: string; engine: string;
+  raw: RawBeats;                // with Beat This!'s activations, for the tempo chips (FR-E3)
+  peaks: Peaks;                 // the waveform
 }
 
 interface BeatMap {

@@ -42,6 +42,8 @@ export class Player {
   private nextEvent = 0
   private startedAt = 0
   private startPosition = 0
+  /** Counts plays and stops, so a play that waited for the context can tell it is out of date. */
+  private turn = 0
   onEnded: (() => void) | null = null
 
   constructor(song: DecodedSong) {
@@ -148,14 +150,17 @@ export class Player {
     }
   }
 
-  async play(from = this.startPosition) {
+  async play(position?: number) {
     this.stop()
+    if (position !== undefined) this.startPosition = position
+    const { turn } = this
     await this.context.resume()
+    if (turn !== this.turn) return // stopped, or played again, meanwhile
+    const from = this.startPosition // a seek may have moved it while waiting
     // A short lead so the first clicks can be scheduled before they are due.
     const at = this.context.currentTime + 0.1
     this.origin = at - from
     this.startedAt = at
-    this.startPosition = from
     const source = this.context.createBufferSource()
     source.buffer = this.musicBuffer()
     source.connect(this.musicGain)
@@ -180,6 +185,7 @@ export class Player {
   }
 
   stop() {
+    this.turn++
     if (this.source) {
       this.startPosition = this.position
       const source = this.source

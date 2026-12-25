@@ -28,7 +28,7 @@ const yesNo = (
 
 const info = (label: string, value: string): DiagnosticRow => ({ label, value, status: 'info' })
 
-function formatBytes(bytes: number | undefined): string {
+export function formatBytes(bytes: number | undefined): string {
   if (bytes === undefined) return 'unknown'
   const units = ['B', 'KB', 'MB', 'GB', 'TB']
   let value = bytes

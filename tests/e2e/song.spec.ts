@@ -1,30 +1,10 @@
-import { expect, test, type Page } from '@playwright/test'
-import { renderDrumTrack } from '../../src/core/audio/synth'
-import { encodePcm, wavHeader } from '../../src/core/export/wav'
-import { trackForeignRequests } from './helpers'
+import { expect, test } from '@playwright/test'
+import { openGroove, trackForeignRequests } from './helpers'
 
 /**
  * The M1 slice end to end in the production build: open a song (a synthetic 4/4 groove as a
  * WAV, so no personal files are needed), get its tempo and meter, play it, and export the click.
  */
-
-function grooveWav(bpm: number) {
-  const track = renderDrumTrack({ bpm, durationSec: 24, pickupBeats: 1, downbeatKickGain: 1.8 })
-  const header = wavHeader(track.samples.length, track.sampleRate, 1, 16)
-  const data = encodePcm([track.samples], 16)
-  return { buffer: Buffer.concat([header, data]), beats: track.beats.length }
-}
-
-async function openGroove(page: Page) {
-  const song = grooveWav(126)
-  await page.setInputFiles('input[type=file]', {
-    name: 'groove.wav',
-    mimeType: 'audio/wav',
-    buffer: song.buffer,
-  })
-  await expect(page.locator('#song-title')).toHaveText('groove', { timeout: 60_000 })
-  return song
-}
 
 test('opens a song, finds its beat and bars, plays it and exports the click', async ({
   page,
@@ -175,4 +155,52 @@ test('a touch moves the playhead unless Edit beats is on; sections shift on thei
   )
   await page.getByRole('radio', { name: /^Fixed grid/ }).check()
   await expect(page.getByRole('radio', { name: 'Edit beats' })).toBeDisabled()
+})
+
+test('pressing Play twice while the audio starts plays the song once', async ({ page }) => {
+  await page.addInitScript(() => {
+    const counts = { songs: 0 }
+    Object.assign(window, { counts })
+    const resume = AudioContext.prototype.resume
+    AudioContext.prototype.resume = async function () {
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      return resume.call(this)
+    }
+    const start = AudioBufferSourceNode.prototype.start
+    AudioBufferSourceNode.prototype.start = function (...args) {
+      if ((this.buffer?.duration ?? 0) > 1) counts.songs++
+      return start.apply(this, args)
+    }
+  })
+  await page.goto('/')
+  await openGroove(page)
+  await page.getByRole('button', { name: 'Play', exact: true }).dblclick()
+  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible()
+  expect(
+    await page.evaluate(() => (window as unknown as { counts: { songs: number } }).counts.songs),
+  ).toBe(1)
+})
+
+test('a place chosen while the audio starts is where it plays from', async ({ page }) => {
+  await page.addInitScript(() => {
+    const resume = AudioContext.prototype.resume
+    AudioContext.prototype.resume = async function () {
+      await new Promise((resolve) => setTimeout(resolve, 1500))
+      return resume.call(this)
+    }
+    const start = AudioBufferSourceNode.prototype.start
+    AudioBufferSourceNode.prototype.start = function (...args) {
+      if ((this.buffer?.duration ?? 0) > 1) Object.assign(window, { startedFrom: args[1] })
+      return start.apply(this, args)
+    }
+  })
+  await page.goto('/')
+  await openGroove(page)
+  const waveform = page.locator('canvas')
+  const { width, height } = (await waveform.boundingBox())!
+  await page.getByRole('button', { name: 'Play', exact: true }).click()
+  await waveform.click({ position: { x: width * 0.75, y: height / 2 } })
+  await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible()
+  const from = await page.evaluate(() => (window as { startedFrom?: number }).startedFrom)
+  expect(from).toBeGreaterThan(1)
 })

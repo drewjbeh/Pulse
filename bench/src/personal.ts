@@ -64,6 +64,9 @@ export interface SongResult {
 
 const rounded = (beats: PlayedBeat[]) =>
   beats.map(({ t, barPos }) => ({ t: Math.round(t * 1e4) / 1e4, barPos }))
+/** The song's file name without its extension: the title may have been changed in the app. */
+const nameOf = ({ title, fileName }: BeatsExport) =>
+  (fileName ? basename(fileName, extname(fileName)) : title).normalize('NFC')
 const meterOf = (map: BeatMap) => map.sections[0]?.meter ?? null
 
 function medianBpm(clicks: readonly PlayedBeat[]): number {
@@ -151,13 +154,21 @@ async function main() {
   const dir = option('dir') ?? join(root, 'bench/personal')
   const files = readdirSync(dir)
   // Names compare in one Unicode form: macOS may store "é" as two code points.
-  const audio = new Map(
-    files
-      .filter((f) => AUDIO.has(extname(f).toLowerCase()))
-      .map((f) => [basename(f, extname(f)).normalize('NFC'), join(dir, f)]),
-  )
-  // A song exported twice: the latest export counts.
-  const latest = new Map<string, { file: string; data: BeatsExport }>()
+  const audio = files
+    .filter((f) => AUDIO.has(extname(f).toLowerCase()))
+    .map((f) => ({ name: basename(f, extname(f)).normalize('NFC'), path: join(dir, f) }))
+  // A fingerprint starts with the file's size: two songs may share a name.
+  const audioOf = (data: BeatsExport) =>
+    audio.find(
+      ({ name, path }) =>
+        name === nameOf(data) &&
+        (!data.fingerprint || data.fingerprint.startsWith(`${statSync(path).size}-`)),
+    )?.path ?? null
+  // A song exported twice: the latest export counts. The same song is the one with the same
+  // fingerprint, whatever its file is called now; older exports have only the name.
+  const latest: { file: string; data: BeatsExport }[] = []
+  const isSame = (a: BeatsExport, b: BeatsExport) =>
+    a.fingerprint && b.fingerprint ? a.fingerprint === b.fingerprint : nameOf(a) === nameOf(b)
   const skipped: string[] = []
   for (const file of files.filter((f) => f.toLowerCase().endsWith('.json')).sort()) {
     let data: BeatsExport
@@ -171,18 +182,19 @@ async function main() {
       skipped.push(`${file}: not a Pulse beats export`)
       continue
     }
-    const key = data.title.normalize('NFC')
-    const other = latest.get(key)
-    if (other)
-      skipped.push(
-        `${other.data.exportedAt < data.exportedAt ? other.file : file}: older export of the same song`,
-      )
-    if (!other || other.data.exportedAt < data.exportedAt) latest.set(key, { file, data })
+    const at = latest.findIndex((other) => isSame(other.data, data))
+    if (at === -1) {
+      latest.push({ file, data })
+      continue
+    }
+    const newer = latest[at]!.data.exportedAt < data.exportedAt
+    skipped.push(`${newer ? latest[at]!.file : file}: older export of the same song`)
+    if (newer) latest[at] = { file, data }
   }
-  const jobs: Job[] = [...latest].map(([key, { file, data }]) => ({
+  const jobs: Job[] = latest.map(({ file, data }) => ({
     file,
     data,
-    audio: audio.get(key) ?? null,
+    audio: audioOf(data),
     rerun: args.includes('--rerun'),
   }))
   const results: SongResult[] = []

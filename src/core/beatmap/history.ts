@@ -7,17 +7,20 @@ import type { BeatMap } from './types'
 export class EditHistory {
   private past: { map: BeatMap; label: string }[] = []
   private future: { map: BeatMap; label: string }[] = []
-  /** Labels of the steps past the limit: still part of the map, but no longer undoable. */
-  private readonly dropped: string[] = []
+  /** Labels of steps past the limit or from before: part of the map, but no longer undoable. */
+  private readonly dropped: string[]
   /** The map before any edit: what the analysis found. */
   readonly original: BeatMap
 
   constructor(
     private present: BeatMap,
+    /** A reopened session: undo starts empty, but the edits made before still count. */
+    before?: { original: BeatMap; steps: readonly string[] },
     /** FR-E7 asks for at least 100 steps. */
     readonly limit = 200,
   ) {
-    this.original = present
+    this.original = before?.original ?? present
+    this.dropped = [...(before?.steps ?? [])]
   }
 
   get current(): BeatMap {

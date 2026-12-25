@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
-  import type { RawBeats } from '../core/analysis/engine'
+  import { onMount, tick } from 'svelte'
+  import { ANALYSIS_SAMPLE_RATE } from '../core/analysis/engine'
   import { defaultAccent, METER_CONFIDENCE_MIN } from '../core/analysis/post/build'
   import { retrackAtTempo } from '../core/analysis/post/hint'
   import {
@@ -15,8 +15,16 @@
   import type { BeatMap, ClickSound, TempoMode } from '../core/beatmap/types'
   import { clickEvents, playedBeats } from '../core/click/events'
   import type { DecodedSong } from '../core/decode/sink'
-  import type { Peaks } from '../core/waveform/peaks'
+  import { computePeaks, type Peaks } from '../core/waveform/peaks'
   import { beatsExport } from '../core/export/beats-json'
+  import { Autosave } from '../core/session/autosave'
+  import {
+    sessionRecords,
+    type SessionAnalysis,
+    type SessionBody,
+    type SessionSummary,
+    type StorageUse,
+  } from '../core/session/session'
   import { formatTime } from '../core/waveform/view'
   import EditPanel from './editor/EditPanel.svelte'
   import Waveform from './editor/Waveform.svelte'
@@ -29,15 +37,37 @@
   import { importAudio } from './import'
   import { Player } from './player'
   import { saveFile } from './save'
+  import SessionList from './sessions/SessionList.svelte'
+  import {
+    deleteSession,
+    describeFile,
+    dropDraft,
+    findSession,
+    holdSong,
+    keepDraft,
+    keepStorage,
+    listSessions,
+    loadSession,
+    readAudio,
+    renameSession,
+    saveSession,
+    storageUse,
+    storeAudio,
+  } from './sessions/store'
 
   type Stage =
     | { kind: 'idle' }
+    | { kind: 'closing' }
     | { kind: 'decoding'; name: string; progress: number | null }
     | { kind: 'analyzing'; name: string }
     | { kind: 'ready' }
     | { kind: 'error'; message: string }
 
   let stage = $state<Stage>({ kind: 'idle' })
+  /** A song is being opened or closed: nothing else may start. */
+  const busy = $derived(
+    stage.kind === 'closing' || stage.kind === 'decoding' || stage.kind === 'analyzing',
+  )
   let groups = $state<DiagnosticGroup[] | null>(null)
   let diagnosticsFailure = $state<string | null>(null)
   let dragging = $state(false)
@@ -67,7 +97,8 @@
   let sourceFile = $state.raw<File | null>(null)
   // The engine's output of the latest analysis: with Beat This!'s frame activations (about
   // 0.6 KB per second of audio), a tempo chip re-tracks without running the model again.
-  let analyzed: { engine: string; raw: RawBeats } | null = null
+  let analyzed: SessionAnalysis | null = null
+  let reanalysis: AnalysisClient | null = null
   let reanalyzing = $state<string | null>(null)
   let reanalyzeMessage = $state<string | null>(null)
 
@@ -81,6 +112,20 @@
   let splitSide = $state<'L' | 'R'>('L')
   let exporting = $state(false)
   let exportMessage = $state<string | null>(null)
+
+  // Saved songs (SPEC §4.7): the home screen's list, and the open song's session. Every change of
+  // the open song is saved a moment later, or at once when the page is hidden or closed.
+  let sessions = $state.raw<SessionSummary[]>([])
+  let storage = $state.raw<StorageUse | null>(null)
+  let homeMessage = $state<{ text: string; warn: boolean } | null>(null)
+  let session = $state.raw<SessionSummary | null>(null)
+  let autosave: Autosave | null = null
+  let saved = $state(false)
+  let saveMessage = $state<string | null>(null) // why saving fails; null: it doesn't
+  let audioMessage = $state<string | null>(null)
+  // What the user wanted to do when the open song couldn't be saved.
+  let leaving = $state.raw<(() => Promise<void>) | null>(null)
+  let releaseHold: (() => void) | null = null
 
   const levels = { downbeat: 0, beat: -4, subdivision: -10 }
 
@@ -112,8 +157,135 @@
     return () => cancelAnimationFrame(frame)
   })
 
+  /** Never empty: Chrome's own error for a full disk has no message. */
+  function messageOf(error: unknown): string {
+    if (!(error instanceof Error)) return String(error)
+    if (error.name === 'QuotaExceededError') return 'not enough storage'
+    return error.message || error.name || 'unknown error'
+  }
+  /** The same, to go inside a sentence. */
+  const reasonOf = (error: unknown) => messageOf(error).replace(/\.+$/, '')
+
+  const settings = (): Pick<SessionBody, 'click' | 'export'> => ({
+    click: { sound, levels, subdivision, accentDownbeat: accent },
+    export: {
+      mode: exportMode,
+      splitClickSide: splitSide,
+      musicGainDb: musicDb,
+      clickGainDb: clickDb,
+    },
+  })
+
+  $effect(() => {
+    if (!session || !beatMap) return
+    settings() // read here, so that changing one of them saves too
+    autosave?.changed()
+  })
+
+  /** Whether any edit was made (or undone) since the song was opened. */
+  const editedNow = () => Boolean(history?.canUndo || history?.canRedo)
+
+  /**
+   * Starts saving the open song. `file` is kept as the song's audio copy once the song itself is
+   * saved, unless there is a copy already (null). `unsure`: whether the song had a session couldn't
+   * be read, so that is checked before a second one is made.
+   */
+  function startSaving(summary: SessionSummary, file: File | null, unsure = false) {
+    let check = unsure
+    const write = async () => {
+      if (!session || !history) return
+      if (check) {
+        if (await findSession(summary.file.fingerprint))
+          throw new Error(
+            'it has older saved edits that could not be read when it was opened; open it again from All songs',
+          )
+        check = false
+      }
+      const { summary: row, body } = sessionRecords(session, history, settings())
+      await saveSession(row, body, analyzed)
+    }
+    const report = (error: unknown) => {
+      saveMessage = error === null ? null : reasonOf(error)
+      if (error !== null) return
+      leaving = null
+      dropDraft(summary.id)
+      if (saved) return
+      saved = true
+      void keepStorage()
+      if (file) void keepAudio(summary.id, file)
+    }
+    autosave = new Autosave(write, report)
+    keepUnsaved = () => {
+      if (check || !autosave?.pending || !session || !history) return
+      keepDraft(sessionRecords(session, history, settings()))
+      void autosave.flush()
+    }
+    session = summary // the effect above now saves it
+  }
+
+  /** The page is hidden or closes: keeps what isn't saved yet, whatever becomes of the page. */
+  let keepUnsaved = () => {}
+
+  /** Saves the open song; false if that failed and edits would be lost. */
+  async function allSaved(): Promise<boolean> {
+    if (!autosave) return saveMessage === null || !editedNow()
+    await tick() // a change made just now
+    return (await autosave.flush()) || (await autosave.flush()) || !editedNow()
+  }
+
+  async function refreshList() {
+    try {
+      sessions = await listSessions()
+    } catch (error) {
+      homeMessage = { text: `Songs can't be saved here: ${reasonOf(error)}`, warn: true }
+    }
+    storage = await storageUse()
+  }
+
+  async function keepAudio(id: string, file: File) {
+    try {
+      await storeAudio(id, file)
+      if (session?.id !== id) return void refreshList()
+      session = { ...session, audio: true }
+      audioMessage = null
+    } catch (error) {
+      if (session?.id === id) audioMessage = reasonOf(error)
+    }
+  }
+
+  /** Changes a song on the home screen, unless it is open in another tab. */
+  async function changeSong(target: SessionSummary, done: string, action: () => Promise<unknown>) {
+    try {
+      const release = await holdSong(target.file.fingerprint)
+      if (!release) throw new Error('it is open in another tab')
+      await action().finally(release)
+      homeMessage = { text: done, warn: false }
+    } catch (error) {
+      homeMessage = { text: `“${target.title}” wasn't changed: ${reasonOf(error)}`, warn: true }
+    }
+    await refreshList()
+  }
+
+  const renameSong = (target: SessionSummary, to: string) =>
+    changeSong(target, `Renamed to “${to}”`, () => renameSession(target.id, to))
+
+  async function deleteSong(target: SessionSummary) {
+    await changeSong(target, `Deleted “${target.title}”`, () => deleteSession(target.id))
+    await focusOn('songs-title', 'open-file')
+  }
+
+  /** Moves the focus to the first of these elements that exists, if what had it is gone. */
+  async function focusOn(...ids: string[]) {
+    await tick()
+    if (document.activeElement && document.activeElement !== document.body) return
+    for (const id of ids) {
+      const element = document.getElementById(id)
+      if (element) return element.focus()
+    }
+  }
+
   function edit(label: string, command: (map: BeatMap) => BeatMap) {
-    if (!history) return
+    if (!history || busy) return
     editMessage = null
     try {
       beatMap = history.apply(label, command)
@@ -124,14 +296,14 @@
   }
 
   function undo() {
-    if (!history?.canUndo) return
+    if (!history?.canUndo || busy) return
     beatMap = history.undo()
     historyStep++
     selectedBeat = null
   }
 
   function redo() {
-    if (!history?.canRedo) return
+    if (!history?.canRedo || busy) return
     beatMap = history.redo()
     historyStep++
     selectedBeat = null
@@ -152,7 +324,7 @@
    * applies the result as one undo step, keeping edited beats if asked (FR-E6).
    */
   async function reanalyze({ method, tempoHint, keepEdits }: ReanalyzeOptions) {
-    if (!sourceFile || !history || reanalyzing) return
+    if (!sourceFile || !history || reanalyzing || busy) return
     const file = sourceFile
     reanalyzeMessage = null
     reanalyzing = 'Decoding …'
@@ -161,21 +333,26 @@
     playing = false
     const started = performance.now()
     const client = new AnalysisClient()
+    reanalysis = client
+    const current = () => reanalysis === client // the song wasn't closed meanwhile
     const ready = client.load(method).catch(() => undefined) // a failed load shows in analyze
     try {
       const imported = await importAudio(file, { analysisOnly: true })
+      if (!current()) return
       reanalyzing = 'Detecting beats …'
       await ready
+      if (!current()) return
       const result = await client.analyze(imported.song.analysis, {
         method,
         ...(tempoHint && { tempoHint }),
         sourceSampleRate: imported.song.sourceRate,
         durationSec: imported.durationSec,
       })
-      if (sourceFile !== file) return // another song was opened meanwhile
+      if (!current()) return
       if (!result.beatMap.beats.length) throw new Error('no beat was found')
       const fresh = result.beatMap
-      analyzed = { engine: result.engine, raw: result.raw }
+      const id = analyzed?.id ?? session?.id
+      if (id && peaks) analyzed = { id, engine: result.engine, raw: result.raw, peaks }
       const hint = tempoHint ? `, hint ${tempoHint} BPM` : ''
       edit(`Re-analyze (${engineName(result.engine)}${hint})`, (m) =>
         mergeReanalysis(keepEdits ? m : { ...m, beats: [] }, fresh),
@@ -184,10 +361,13 @@
       const seconds = ((performance.now() - started) / 1000).toFixed(1)
       reanalyzeMessage = `Re-analyzed with ${engineName(result.engine)} in ${seconds} s: ${fresh.globalBpm.toFixed(1)} BPM. Undo goes back.`
     } catch (error) {
-      reanalyzeMessage = `Re-analysis failed: ${error instanceof Error ? error.message : String(error)}`
+      if (current()) reanalyzeMessage = `Re-analysis failed: ${messageOf(error)}`
     } finally {
       client.dispose()
-      reanalyzing = null
+      if (current()) {
+        reanalysis = null
+        reanalyzing = null
+      }
     }
   }
 
@@ -213,7 +393,7 @@
 
   function shortcut(event: KeyboardEvent) {
     const target = event.target as HTMLElement | null
-    if (target?.closest('input, select, textarea')) return
+    if (busy || target?.closest('input, select, textarea')) return
     const mod = event.ctrlKey || event.metaKey
     if (mod && event.key.toLowerCase() === 'z') {
       event.preventDefault()
@@ -235,6 +415,7 @@
         (error: unknown) =>
           (diagnosticsFailure = error instanceof Error ? error.message : String(error)),
       )
+    void refreshList()
     warmEngine() // no song yet: the next thing is picking one
     return () => {
       releaseEngine()
@@ -242,8 +423,36 @@
     }
   })
 
-  async function open(file: File) {
-    await player?.close()
+  /**
+   * Closes the open song, then goes on with `next`. If the song's edits can't be saved it stays
+   * open, and the user decides (`leaving`).
+   */
+  async function leaveSong(next: () => Promise<void>, discard = false) {
+    if (busy) return
+    const before = stage
+    stage = { kind: 'closing' }
+    try {
+      if (!discard && !(await allSaved())) {
+        leaving = next
+        stage = before
+        return
+      }
+      if (discard && session) dropDraft(session.id)
+      await closeSong()
+      await next()
+    } catch (error) {
+      failed(error)
+    }
+  }
+
+  async function closeSong() {
+    autosave?.stop()
+    autosave = null
+    session = null
+    reanalysis?.dispose()
+    reanalysis = null
+    reanalyzing = null
+    const closing = player
     player = null
     playing = false
     song = null
@@ -254,22 +463,82 @@
     selectedBeat = null
     position = 0
     editMessage = null
+    exporting = false
     exportMessage = null
     reanalyzeMessage = null
-    sourceFile = file
+    saved = false
+    saveMessage = null
+    audioMessage = null
+    leaving = null
+    homeMessage = null
+    sourceFile = null
     analyzed = null
-    title = file.name.replace(/\.[^.]+$/, '')
+    releaseHold?.()
+    releaseHold = null
+    await closing?.close()
+  }
+
+  /** Back to the home screen. */
+  const goHome = () =>
+    leaveSong(async () => {
+      stage = { kind: 'idle' }
+      warmEngine()
+      await refreshList()
+      await focusOn('songs-title', 'open-file')
+    })
+
+  const onProgress = (decoded: number, total: number | null) => {
+    if (stage.kind === 'decoding') stage = { ...stage, progress: total ? decoded / total : null }
+  }
+
+  function startPlayer(imported: DecodedSong) {
+    song = imported
+    const next = new Player(imported)
+    next.onEnded = () => {
+      playing = false
+      position = 0
+    }
+    player = next
+  }
+
+  function failed(error: unknown) {
+    releaseHold?.()
+    releaseHold = null
+    stage = { kind: 'error', message: messageOf(error) }
+    void refreshList().then(() => focusOn('songs-title', 'open-file'))
+  }
+
+  /** Claims the song for this tab until it is closed. */
+  async function hold(fingerprint: string, name: string) {
+    releaseHold = await holdSong(fingerprint)
+    if (!releaseHold) throw new Error(`“${name}” is already open in another tab.`)
+  }
+
+  const open = (file: File) => leaveSong(() => openFile(file))
+
+  /** Opens a file: a song Pulse knows continues where it was, a new one is analyzed. */
+  async function openFile(file: File) {
     stage = { kind: 'decoding', name: file.name, progress: null }
+    const identity = await describeFile(file).catch(() => null) // unreadable: the import says why
+    let unsure = false
+    if (identity) {
+      await hold(identity.fingerprint, file.name)
+      const find = () => findSession(identity.fingerprint)
+      const known = await find()
+        .catch(find) // a lost connection is opened again
+        .catch(() => {
+          unsure = true
+          return null
+        })
+      if (known) return resume(known, file)
+    }
+    sourceFile = file
+    title = file.name.replace(/\.[^.]+$/, '')
     // The engine warmed up when the app opened or the user reached for a file (engine-warmup.ts);
     // if not, it loads now, while the song decodes.
     const { client: analysis, ready: engineReady } = takeEngine()
     try {
-      const imported = await importAudio(file, {
-        onProgress: (decoded, total) => {
-          if (stage.kind === 'decoding')
-            stage = { ...stage, progress: total ? decoded / total : null }
-        },
-      })
+      const imported = await importAudio(file, { onProgress })
       const channels = imported.song.sourceChannels === 1 ? 'mono' : 'stereo'
       format = `${imported.format}, ${(imported.song.sourceRate / 1000).toFixed(1)} kHz, ${channels}`
       stage = { kind: 'analyzing', name: file.name }
@@ -282,29 +551,101 @@
           durationSec: imported.durationSec,
         })
         map = result.beatMap
-        analyzed = { engine: result.engine, raw: result.raw }
         peaks = result.peaks
+        analyzed = {
+          id: crypto.randomUUID(),
+          engine: result.engine,
+          raw: result.raw,
+          peaks: result.peaks,
+        }
       } finally {
         analysis.dispose() // the WASM heap never shrinks: a fresh worker per song (SPEC §6.4)
       }
       history = new EditHistory(map)
       beatMap = map
-      song = imported.song
       accent = defaultAccent(map) // FR-C5: on only when meter and downbeat are both clear
-      const next = new Player(imported.song)
-      next.onEnded = () => {
-        playing = false
-        position = 0
+      if (!map.beats.length) throw new Error('No beat was found in this song.')
+      startPlayer(imported.song)
+      stage = { kind: 'ready' }
+      if (!identity) {
+        saveMessage = 'the file could not be read again'
+        return
       }
-      player = next
-      stage = map.beats.length
-        ? { kind: 'ready' }
-        : { kind: 'error', message: 'No beat was found in this song.' }
+      const now = Date.now()
+      startSaving(
+        {
+          id: analyzed.id,
+          title,
+          file: identity,
+          format,
+          durationSec: imported.durationSec,
+          audio: false,
+          createdAt: now,
+          openedAt: now,
+          bpm: 0, // these two come from the beat map with each save
+          meter: null,
+        },
+        file,
+        unsure,
+      )
     } catch (error) {
-      stage = { kind: 'error', message: error instanceof Error ? error.message : String(error) }
+      failed(error)
     } finally {
       analysis.dispose() // also when decoding failed: the engine's memory goes with the worker
     }
+  }
+
+  const openSaved = (row: SessionSummary) =>
+    leaveSong(async () => {
+      stage = { kind: 'decoding', name: row.title, progress: null }
+      await hold(row.file.fingerprint, row.title)
+      await resume(row, null)
+      await focusOn('song-title')
+    })
+
+  /**
+   * Continues a saved song, from `file` if it was just opened, else from Pulse's copy. Only the
+   * audio is decoded again; the analysis comes from the session.
+   */
+  async function resume({ id, title: name }: SessionSummary, file: File | null) {
+    releaseEngine() // not needed: its memory goes to the song
+    const stored = await loadSession(id)
+    if (!stored) throw new Error(`“${name}” can't be read. Delete it and open its file again.`)
+    const { summary, body } = stored
+    const copy = await readAudio(summary)
+    const audio = file ?? copy
+    if (!audio)
+      throw new Error(
+        `Pulse has no copy of this song's audio. Open the file “${summary.file.name}” again: your edits are kept.`,
+      )
+    const imported = await importAudio(audio, { onProgress })
+    sourceFile = audio
+    title = summary.title
+    format = summary.format
+    analyzed = stored.analysis
+    // Without the analysis record the edits are still good: only the tempo chips can't re-track.
+    peaks = analyzed?.peaks ?? computePeaks(imported.song.analysis, ANALYSIS_SAMPLE_RATE)
+    sound = body.click.sound
+    subdivision = body.click.subdivision
+    accent = body.click.accentDownbeat
+    exportMode = body.export.mode
+    splitSide = body.export.splitClickSide ?? 'L'
+    musicDb = body.export.musicGainDb
+    clickDb = body.export.clickGainDb
+    history = new EditHistory(body.beatMap, { original: body.original, steps: body.edits })
+    beatMap = body.beatMap
+    startPlayer(imported.song)
+    stage = { kind: 'ready' }
+    startSaving(
+      {
+        ...summary,
+        // The file may have been renamed since.
+        file: { ...summary.file, name: audio.name, type: audio.type },
+        audio: copy !== null,
+        openedAt: Date.now(),
+      },
+      copy ? null : audio,
+    )
   }
 
   function picked(event: Event) {
@@ -322,19 +663,26 @@
   }
 
   async function toggle() {
-    if (!player || reanalyzing) return
-    if (player.playing) {
-      player.stop()
+    if (!player || reanalyzing || busy) return
+    const current = player
+    if (current.playing) {
+      current.stop()
       playing = false
-      position = player.position
+      position = current.position
     } else {
-      await player.play()
-      playing = true
+      await current.play()
+      if (player === current) playing = current.playing
     }
   }
 
   async function exportSong() {
     if (!song) return
+    // Rendering takes a while: the name and message belong to this song, even if it is closed.
+    const exported = song
+    const label = { click: 'click', mix: 'click mix', split: `click ${splitSide} split` }[
+      exportMode
+    ]
+    const name = `${title} – ${label}.wav`
     exporting = true
     exportMessage = null
     try {
@@ -348,15 +696,14 @@
         clickGainDb: clickDb,
         bits: 16,
       })
-      const label = { click: 'click', mix: 'click mix', split: `click ${splitSide} split` }[
-        exportMode
-      ]
-      await saveFile(wav, `${title} – ${label}.wav`)
-      exportMessage = `Exported (${(wav.size / 1e6).toFixed(1)} MB, rendered in ${renderMs} ms).`
+      await saveFile(wav, name)
+      if (song === exported)
+        exportMessage = `Exported (${(wav.size / 1e6).toFixed(1)} MB, rendered in ${renderMs} ms).`
     } catch (error) {
-      exportMessage = `Export failed: ${error instanceof Error ? error.message : String(error)}`
+      if (song === exported) exportMessage = `Export failed: ${messageOf(error)}`
+      else homeMessage = { text: `Exporting “${name}” failed: ${messageOf(error)}`, warn: true }
     } finally {
-      exporting = false
+      if (song === exported) exporting = false
     }
   }
 
@@ -365,15 +712,30 @@
    * edits since: the ground truth for gate B (plan M3).
    */
   async function exportBeats() {
-    if (!history) return
-    const data = beatsExport(title, history, new Date())
+    if (!history || !sourceFile) return
+    const data = beatsExport(
+      { title, fileName: sourceFile.name, fingerprint: session?.file.fingerprint },
+      history,
+      new Date(),
+    )
     const blob = new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' })
     try {
       await saveFile(blob, `${title} – beats.json`)
       exportMessage = `Exported ${data.clicks.length} beats as JSON.`
     } catch (error) {
-      exportMessage = `Export failed: ${error instanceof Error ? error.message : String(error)}`
+      exportMessage = `Export failed: ${messageOf(error)}`
     }
+  }
+
+  /** Reloads into the new version, unless that would lose edits: the page then says so. */
+  async function updateApp() {
+    if (await allSaved()) await reloadWithUpdate()
+    else leaving = reloadWithUpdate
+  }
+
+  /** Closing the page with edits that can't be saved: the browser asks first. */
+  function beforeUnload(event: BeforeUnloadEvent) {
+    if (saveMessage !== null && editedNow()) event.preventDefault()
   }
 
   const minutes = (sec: number) =>
@@ -384,11 +746,20 @@
 <div class="update" class:visible={$updateReady} role="status">
   {#if $updateReady}
     A new version of Pulse is ready.
-    <button type="button" onclick={() => void reloadWithUpdate()}>Reload</button>
+    <button type="button" onclick={() => void updateApp()}>Reload</button>
   {/if}
 </div>
 
-<svelte:window onkeydown={shortcut} />
+<svelte:window
+  onkeydown={shortcut}
+  onpagehide={() => keepUnsaved()}
+  onbeforeunload={beforeUnload}
+/>
+<svelte:document
+  onvisibilitychange={() => {
+    if (document.visibilityState === 'hidden') keepUnsaved()
+  }}
+/>
 
 <main
   ondragover={(event) => {
@@ -412,10 +783,11 @@
     <label class="button" onpointerdown={() => warmEngine()} onfocusin={() => warmEngine()}>
       Open audio file
       <input
+        id="open-file"
         type="file"
         accept="audio/*,.mp3,.m4a,.aac,.wav,.aif,.aiff,.aifc,.flac,.ogg,.opus,.webm"
         onchange={picked}
-        disabled={stage.kind === 'decoding' || stage.kind === 'analyzing'}
+        disabled={busy}
       />
     </label>
     <p class="hint">
@@ -430,15 +802,61 @@
         : ' …'}
     {:else if stage.kind === 'analyzing'}
       Detecting beats and bars in {stage.name} …
+    {:else if stage.kind === 'closing'}
+      Saving …
     {:else if stage.kind === 'error'}
       <span class="warn">{stage.message}</span>
     {/if}
   </p>
 
-  {#if stage.kind === 'ready' && beatMap && player}
+  <!-- Always in the DOM, like the update notice: it announces what is put into it. -->
+  <p class={homeMessage?.warn ? 'warn' : 'hint'} role="status">{homeMessage?.text ?? ''}</p>
+  {#if stage.kind === 'idle' || stage.kind === 'error'}
+    {#if sessions.length}
+      <SessionList
+        {sessions}
+        {storage}
+        onopen={(saved) => void openSaved(saved)}
+        onrename={(saved, to) => void renameSong(saved, to)}
+        ondelete={(saved) => void deleteSong(saved)}
+      />
+    {/if}
+  {/if}
+
+  <!-- Still shown while it is being saved and closed: it stays if that fails. -->
+  {#if (stage.kind === 'ready' || stage.kind === 'closing') && beatMap && player}
     <section class="song" aria-labelledby="song-title">
-      <h2 id="song-title">{title}</h2>
+      <div class="heading">
+        <h2 id="song-title" tabindex="-1">{title}</h2>
+        <button type="button" class="ghost" onclick={() => void goHome()}>All songs</button>
+      </div>
       <p class="hint">{format}, {minutes(player.duration)}</p>
+      {#if saveMessage !== null}
+        <div class="warn" role="alert">
+          <p>
+            Your edits aren't being saved: {saveMessage}. Pulse keeps trying. Export the beats
+            (JSON) to keep them.
+          </p>
+          {#if leaving}
+            <button
+              type="button"
+              class="ghost"
+              onclick={() => leaving && void leaveSong(leaving, true)}
+            >
+              Leave without saving
+            </button>
+          {/if}
+        </div>
+      {:else}
+        <p class={audioMessage ? 'warn' : 'hint'} role="status">
+          {#if audioMessage}
+            Your edits are saved, but not the audio: {audioMessage}. To come back to this song, open
+            its file again.
+          {:else}
+            {saved ? 'Saved on this device' : 'Saving …'}
+          {/if}
+        </p>
+      {/if}
       <dl class="readout">
         <dt>Tempo</dt>
         <dd>
@@ -737,6 +1155,22 @@
 
   .song h2 {
     margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .heading {
+    display: flex;
+    gap: 1rem;
+    align-items: start;
+    justify-content: space-between;
+  }
+
+  #song-title:focus {
+    outline: none;
+  }
+
+  .heading .ghost {
+    flex: none;
   }
 
   .readout {

@@ -133,7 +133,7 @@ Carried into M2/M3:
   - Pixel check (2026-12-13): the chip takes 45–81 ms on the phone. *Nomad*'s hi-hat intro came out at 112 BPM on the phone (a 5-beat run at 4/3 of the beat set the period); short steady runs more than 20% from the song's period no longer count. GTZAN Acc2 96.1%, beat F 0.890.
   - From the first hands-on pass (2026-12-14): a touch on the waveform now moves the playhead unless *Edit beats* is chosen (Touch: Playhead, Edit beats, Select range), since on the phone beats lay too close together to tap between. Each section has its own downbeat ◀ ▶ and ×½ ×2, so a shift after a break (*Laid to Rest*, ~2:19) is a split at the playhead and a shift of the new section.
   - The JSON export (2026-12-24, `core/export/beats-json.ts`) also holds the analysis before any edit and the labels of the edits, so gate B can count songs right as found or after one global fix. For exports from before that, re-run the analysis to compare.
-  - Gate B scoring (2026-12-24): put the exports, and their songs under the original file names, in `bench/personal/`, then `pnpm bench:personal`. `bench/src/personal.ts` takes what Pulse found from the export (or analyzes the song again: old exports, or `--rerun` to score the current code) and tries each single global fix with the editor's own commands; `bench/score_personal.py` prints beat F, downbeat F, usability and a line per song. A song is usable if the edits show at most one global fix, or if the clicks as found or after one fix match yours (beat and downbeat F ≥ 0.95 over the whole song). Repeated presses of one control count as one fix. Tested on made-up corrections of the six seed songs.
+  - Gate B scoring (2026-12-24): put the exports, and their songs under the file names they had in Pulse, in `bench/personal/`, then `pnpm bench:personal`. `bench/src/personal.ts` takes what Pulse found from the export (or analyzes the song again: old exports, or `--rerun` to score the current code) and tries each single global fix with the editor's own commands; `bench/score_personal.py` prints beat F, downbeat F, usability and a line per song. A song is usable if the edits show at most one global fix, or if the clicks as found or after one fix match yours (beat and downbeat F ≥ 0.95 over the whole song). Repeated presses of one control count as one fix. Tested on made-up corrections of the six seed songs.
 
 Open: your own hands-on pass, then gate B.
 
@@ -187,6 +187,8 @@ Open: your own hands-on pass, then gate B.
 ---
 
 ### M6 — Sessions and storage · **S–M**
+
+**Status 2026-12-25:** built ahead of M4, so corrections for gate B can't be lost (`core/session/session.ts`, `app/sessions/`, `workers/audio-store.worker.ts`). ✅ Autosave, session list (rename, delete, last opened, BPM, meter), storage use and warning, songs without an audio copy, reopening without a new analysis. Saving is `core/session/autosave.ts`: it retries a failed save and knows whether everything is stored, so the app never drops unsaved edits without asking. The database version and `upgrade` in `store.ts` are the migration hook. OPFS is written in a worker through sync access handles, because Safari 17 has no other way. e2e: `tests/e2e/sessions.spec.ts` (WebKit in a real profile: its ephemeral ones have no OPFS). Open: the check on the Pixel.
 
 - IndexedDB (sessions, BeatMaps, settings) and OPFS (audio copy). Autosave, debounced, after each edit.
 - Home screen session list: rename, delete, last opened, BPM and meter.
