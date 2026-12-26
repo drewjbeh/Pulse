@@ -31,6 +31,8 @@ Turn on USB debugging on the phone, connect it, then:
 pnpm android:run        # build web app → sync → Gradle debug APK → install → launch
 ```
 
+In other apps, choose _Open with Pulse_ or share an audio file with Pulse to open it there.
+
 Inspect the app's WebView from desktop Chrome at `chrome://inspect`.
 
 ## Layout

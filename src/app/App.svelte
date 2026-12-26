@@ -72,7 +72,9 @@
   import Overview from './ui/Overview.svelte'
   import Tabs from './ui/Tabs.svelte'
   import { onBack } from '../platform/back'
+  import { declineShared, discardShared, onSharedFile } from '../platform/open-with'
   import { ownFile } from '../platform/picked-file'
+  import { readShared, type SharedFile } from '../platform/shared-file'
   import { keepScreenOn } from '../platform/wake-lock'
   import {
     deleteSession,
@@ -199,6 +201,19 @@
   // What the user wanted to do when the open song couldn't be saved.
   let leaving = $state.raw<(() => Promise<void>) | null>(null)
   let releaseHold: (() => void) | null = null
+
+  /** What another app sent to be opened, until it is; the latest, if there are several. */
+  let shared = $state.raw<SharedFile | null>(null)
+  /** Not opened by itself: only when the user says so. */
+  let sharedAsk = $state(false)
+  /** A file from another app that takes a while to arrive. */
+  let receiving = $state.raw<{ name: string | null } | null>(null)
+  /** Why there is none, until the user has seen it. */
+  let sharedProblem = $state<string | null>(null)
+  /** What `leaving` is when it would open the shared file. */
+  let sharedLeaving: (() => Promise<void>) | null = null
+  /** Opening another song would end this. */
+  const working = $derived(exporting ? 'export' : reanalyzing !== null ? 'analysis' : null)
 
   const levels = { downbeat: 0, beat: -4, subdivision: -10 }
 
@@ -690,7 +705,23 @@
       if (stage.kind === 'ready') void goHome()
       return stage.kind === 'ready' || stage.kind === 'closing'
     })
+    const offShared = onSharedFile({
+      onpending: (name) => {
+        forgetShared()
+        receiving = { name }
+      },
+      onfile: (file, soon) => {
+        forgetShared()
+        shared = file
+        sharedAsk = !soon // the user may have turned to something else by now
+      },
+      onproblem: (text) => {
+        forgetShared()
+        sharedProblem = text
+      },
+    })
     return () => {
+      offShared()
       offBack()
       releaseEngine()
       void player?.close()
@@ -813,16 +844,60 @@
     if (!releaseHold) throw new Error(`“${name}” is already open in another tab.`)
   }
 
-  const open = (file: File) =>
+  const openPicked = (file: File) =>
     leaveSong(async () => {
-      await openFile(file)
+      await openFile(file.name, () => ownFile(file))
       if (stage.kind === 'ready') await focusOn('song-title')
     })
 
+  /** Opens the file another app sent; the latest one, if another comes while the song closes. */
+  async function openShared() {
+    if (!shared || busy) return
+    sharedAsk = true // should the open song have to stay, the user decides
+    check?.close()
+    const opener = async () => {
+      const file = shared
+      if (!file) {
+        stage = { kind: 'idle' } // withdrawn meanwhile, for one that is still on its way
+        return refreshList()
+      }
+      shared = null
+      await openFile(file.name, () => readShared(file).finally(() => discardShared(file)))
+      if (stage.kind === 'ready') await focusOn('song-title')
+    }
+    await leaveSong(opener)
+    if (leaving !== opener) return
+    if (shared) sharedLeaving = opener
+    else leaving = null
+  }
+
+  /** Another file has come, or the user doesn't want this one. */
+  function forgetShared() {
+    receiving = null
+    sharedProblem = null
+    if (shared) discardShared(shared)
+    shared = null
+    // Leaving the song without saving would still open it.
+    if (leaving && leaving === sharedLeaving) leaving = null
+    sharedLeaving = null
+  }
+
+  function declineFile() {
+    if (receiving) declineShared()
+    forgetShared()
+  }
+
+  // At once if nothing goes on. Else the user is asked: what goes on may have something to say.
+  $effect(() => {
+    if (!shared || sharedAsk || stage.kind === 'closing') return
+    if (busy || working) sharedAsk = true
+    else untrack(() => void openShared())
+  })
+
   /** Opens a file: a song Pulse knows continues where it was, a new one is analyzed. */
-  async function openFile(picked: File) {
-    stage = { kind: 'decoding', name: picked.name, progress: null }
-    const file = await ownFile(picked)
+  async function openFile(name: string, read: () => Promise<File>) {
+    stage = { kind: 'decoding', name, progress: null }
+    const file = await read()
     const identity = await describeFile(file).catch(() => null) // unreadable: the import says why
     let unsure = false
     if (identity) {
@@ -966,14 +1041,14 @@
     const input = event.currentTarget as HTMLInputElement
     const file = input.files?.[0]
     input.value = '' // so picking the same file again reopens it
-    if (file) void open(file)
+    if (file) void openPicked(file)
   }
 
   function dropped(event: DragEvent) {
     event.preventDefault()
     dragging = false
     const file = event.dataTransfer?.files[0]
-    if (file) void open(file)
+    if (file) void openPicked(file)
   }
 
   async function toggle() {
@@ -1296,6 +1371,32 @@
       {homeMessage?.text ?? ''}
     </p>
     <p class="unseen" role="status">{beatSaid}</p>
+    <!-- What another app sent; in every view, as it can come at any time. -->
+    <div class="alert shared" class:warn={sharedProblem !== null} role="status">
+      {#if sharedProblem !== null}
+        <p>{sharedProblem}</p>
+        <button type="button" onclick={() => (sharedProblem = null)}>OK</button>
+      {:else if receiving}
+        <p>Waiting for {receiving.name ? `“${receiving.name}”` : 'a file'} from the other app …</p>
+        <button type="button" onclick={declineFile}>Don't open</button>
+      {:else if shared && sharedAsk && stage.kind !== 'closing'}
+        <p>
+          {#if busy}
+            “{shared.name}” can be opened after this.
+          {:else if working}
+            Opening “{shared.name}” now would stop the {working}.
+          {:else}
+            Open “{shared.name}”?
+          {/if}
+        </p>
+        {#if !busy}
+          <button type="button" class="primary" onclick={() => void openShared()}>
+            {working ? 'Open now' : 'Open'}
+          </button>
+        {/if}
+        <button type="button" onclick={declineFile}>Don't open</button>
+      {/if}
+    </div>
 
     {#if stage.kind === 'decoding' || stage.kind === 'analyzing'}
       <div class="busy">
