@@ -34,6 +34,8 @@ export interface Beat {
   confidence?: number
   /** Set by manual edits; kept through re-analysis of other regions (FR-E6). */
   userEdited?: boolean
+  /** Set or removed as beat 1 by hand: `barPos` is the user's word, not the analysis's (FR-E8). */
+  barEdited?: boolean
 }
 
 export interface BeatMap {

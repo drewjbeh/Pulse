@@ -28,6 +28,10 @@ SONGS_WANTED = 40
 GATES = {"beat F": 0.85, "downbeat F": 0.60, "usable": 0.90}
 
 
+# In the labels of all edits that say where beat 1 is (src/app/editor/EditPanel.svelte, App.svelte).
+BAR_EDITS = ("ownbeat", "eter", "beat 1", "Bars of ", "Later bars ")
+
+
 def times(clicks, downbeats=False):
     return np.array([c["t"] for c in clicks if not downbeats or c["barPos"] == 1], dtype=float)
 
@@ -68,7 +72,7 @@ def score_song(song):
         song["edits"] is not None
         and len(ref_down) > 0
         and found["phaseConfidence"] < 0.5
-        and not any("ownbeat" in e or "eter" in e for e in song["edits"])
+        and not any(word in e for e in song["edits"] for word in BAR_EDITS)
     )
     return out
 

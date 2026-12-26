@@ -1,3 +1,4 @@
+import { mainMeter } from '../../src/core/beatmap/bars'
 import { execFileSync } from 'node:child_process'
 import {
   mkdirSync,
@@ -13,7 +14,6 @@ import { basename, dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isMainThread, parentPort, Worker } from 'node:worker_threads'
 import { retrackAtTempo } from '../../src/core/analysis/post/hint'
-import type { BeatMap } from '../../src/core/beatmap/types'
 import { playedBeats, type PlayedBeat } from '../../src/core/click/events'
 import type { BeatsExport } from '../../src/core/export/beats-json'
 import { analyzeAudio, type BenchMethod } from './analyze'
@@ -67,7 +67,6 @@ const rounded = (beats: PlayedBeat[]) =>
 /** The song's file name without its extension: the title may have been changed in the app. */
 const nameOf = ({ title, fileName }: BeatsExport) =>
   (fileName ? basename(fileName, extname(fileName)) : title).normalize('NFC')
-const meterOf = (map: BeatMap) => map.sections[0]?.meter ?? null
 
 function medianBpm(clicks: readonly PlayedBeat[]): number {
   const gaps = clicks
@@ -115,13 +114,13 @@ async function compare(job: Job): Promise<SongResult> {
       edits && embedded // edits of the exported analysis say nothing about one run again
         ? netFixes(
             edits,
-            { mode: embedded.beatMap.mode, meter: meterOf(embedded.beatMap) },
-            { mode: data.beatMap.mode, meter: meterOf(data.beatMap) },
+            { mode: embedded.beatMap.mode, meter: mainMeter(embedded.beatMap) },
+            { mode: data.beatMap.mode, meter: mainMeter(data.beatMap) },
           )
         : null,
     reference: {
       clicks,
-      meter: meterOf(data.beatMap)?.num ?? null,
+      meter: mainMeter(data.beatMap)?.num ?? null,
       mode: data.beatMap.mode,
       sections: data.beatMap.sections.length,
     },
@@ -129,7 +128,7 @@ async function compare(job: Job): Promise<SongResult> {
       engine: found.engine,
       globalBpm: found.globalBpm,
       bpmCandidates: found.bpmCandidates.map((c) => c.bpm),
-      meter: meterOf(found)?.num ?? null,
+      meter: mainMeter(found)?.num ?? null,
       meterConfidence: found.meterConfidence,
       phaseConfidence: found.phaseConfidence,
       mode: found.mode,

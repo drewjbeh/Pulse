@@ -1,11 +1,12 @@
 # Pulse — Technical Specification
 
-**Status:** v0.22 · 2026-12-25 · ready for implementation; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
+**Status:** v0.23 · 2026-12-26 · ready for implementation; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
 **Scope:** Offline smart metronome for practicing musicians. It detects tempo, beats and downbeats in an audio file, builds a click track that follows them, lets you practice with it (loop, slow down, count-in), and exports the click alone or mixed with the original audio.
 
 > Items tagged **[D#]** are confirmed decisions; **[Q#]** are still open. See §12.
 
 ### Changelog
+- **v0.23:** Beat 1 by hand (FR-E8): single beats can be made beat 1 or no longer, regular bars counted from any beat on, and all later bars shifted, for songs where the analysis finds bars of the wrong length. The other edits now keep uneven bars.
 - **v0.22:** Interface (M6b, §8). Songs, practice, edit and export are views of their own instead of one long page, next to each other where there is room; a stage view shows the beat in large. The loop's ends can be dragged in the waveform (FR-P1). The screen stays on while a song plays. The export panel says how long and large the file will be. Fonts (Barlow) are bundled.
 - **v0.21:** Full export (M5, §4.6, §6.5). MP3 (**D10 decided:** wasm-media-encoders), 24-bit WAV, sample rates, the loop as range, count-in, practice speed, MIDI, CSV and Audacity labels. One file per export: the *extras* are formats of their own, with the same range, speed and count-in, so a MIDI file lines up with the audio (§7). Every export is placed by the code of practice playback and equals it to the sample. A look-ahead limiter at −1 dBFS replaces scaling the whole file down (FR-X6). Slowed-down exports are stretched in up to four workers whose segments join bit for bit (FR-X5): 3.6 s instead of 14.3 s for four minutes at 50% on the desktop; 12.7 s on the Pixel, saving included (NFR-4: 15 s). The save dialog comes before rendering, because browsers show one only shortly after a click (FR-X7). The default volumes are now music −3 dB, click 0 dB (FR-E2).
 - **v0.20:** Practice playback (M4, §4.4, §6.5). The music, the click, the loop and the count-in play in one AudioWorklet; a new speed, loop or position takes over without a gap, because a second stretcher is primed while the first plays on. At 100% the song plays unprocessed. The loop the user chose is kept as chosen and snapped to the bars anew after every edit (FR-P1, §7). With a count-in, playback starts on a bar (FR-P3). Rubber Band's early onsets (−7 ms at 50% on synthetic drums) are **not** corrected: on six real songs the median was 0–2 ms, so a correction would add an error. On the Pixel: no underruns while playing at 50–125% (one is possible in the first seconds after opening a song, §11), and a 15-minute song stays within NFR-6.
@@ -125,6 +126,14 @@
 - **FR-E5** **Sections:** split the timeline at a point, and give each section its own meter, downbeat shift (±1 beat) and ×½ ×2, and, in Fixed mode, its own BPM. A section runs to the next one, so a change from a point on is a split there and an edit of the new section.
 - **FR-E6** Edited beats are flagged `userEdited` and kept through re-analysis of other regions.
 - **FR-E7** Undo and redo (command stack, at least 100 steps).
+- **FR-E8** **Beat 1 by hand,** for songs where the analysis finds bars of the wrong length (2/4 for 4/4, or an odd bar at a change of section). A bar runs from one beat 1 to the next, so bars can have any number of beats.
+  - **Beat 1 on or off** for a single beat: by tapping it in the waveform (touch mode *Beat 1*, which also shows each beat's number), with a button for the selected beat or the one at the playhead (while the song plays, the one at the moment of the press), or with the key 1. Only the bars next to it change; every other beat 1 stays.
+  - **Regular bars** from a beat on, in a meter to choose, to the end of the selection, section or song. A meter other than the section's makes the stretch a section of its own; beats before the song's first bar (a pickup) just take it on.
+  - **Shift the later bars** by ±1 beat: every beat 1 from a beat on, the bars keeping their lengths.
+  - **Uneven bars** (not as long as the meter says) are marked in the ruler, counted, and can be stepped through.
+  - It works in both tempo modes. In Fixed mode they work on the grid's clicks. A click takes its place in the bar from the nearest tracked beat; where there is none, the bars are counted on from the tracked beats around it, and beat 1 can't be set.
+  - Setting beat 1 switches the accent on (FR-C5). Other edits keep uneven bars: shifting the downbeat moves every beat 1, ×2 keeps them, and an added or deleted beat never changes earlier bars: regular bars after it move along, uneven ones stay. Deleting the song's first beat leaves a pickup. Choosing a meter counts the bars anew, and so does ×½.
+  - Beats set by hand are kept through re-analysis like other edited beats (FR-E6).
 
 ### 4.4 Practice
 - **FR-P1** **Loop:** select a region and loop playback seamlessly, click included. The loop snaps to bars (to beats where there are none, FR-A7), one at least. Without a selection it takes the last loop, or 4 bars from the playhead; "4 bars from here" moves it without a pointer. Its ends are handles in the waveform: dragged, they snap when released. A loop too short to grab is zoomed in on when it is set. While the loop is on, playback stays in it: a position outside moves to its start. Turned off, it is remembered until a tap elsewhere in the waveform clears it; the next loop then begins at that place.
@@ -344,7 +353,7 @@ interface BeatMap {
     bpm?: number;              // fixed mode
     offset?: number;           // fixed mode phase, seconds
   }[];
-  beats: { t: number; barPos: number | null; confidence?: number; userEdited?: boolean }[]; // barPos null when beats only
+  beats: { t: number; barPos: number | null; confidence?: number; userEdited?: boolean; barEdited?: boolean }[]; // barPos null when beats only; barEdited: beat 1 set or removed by hand (FR-E8)
   offsetMs: number;            // global nudge
   confidence: number;          // 0..1, beat tracking (from the engine, or computed by Pulse if it has none)
   meterConfidence: number;     // 0..1, meter (beats per bar) clarity (FR-A3); < 0.5: beats only (FR-A7)

@@ -72,6 +72,9 @@ describe('globalFixes', () => {
       'Downbeat +1',
       'Downbeat +2',
       'Downbeat +3',
+      'Downbeat -1',
+      'Downbeat -2',
+      'Downbeat -3',
       'Nudge 12 ms',
     ])
     expect(labels(() => found)).toContain('Hint 120')

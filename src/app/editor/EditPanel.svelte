@@ -13,9 +13,11 @@
     sectionAt,
     setBpm,
     setMeter,
+    shiftBarsFrom,
     shiftDownbeat,
     shiftSectionDownbeat,
     splitSection,
+    startBars,
     tapBpm,
     type Range,
   } from '../../core/beatmap/edit'
@@ -23,6 +25,8 @@
   import type { BeatMap, Meter, TempoMode } from '../../core/beatmap/types'
   import type { AnalysisMethod } from '../../workers/protocol'
   import type { EditPart as Part, ReanalyzeOptions } from './types'
+  import type { PlayedBeat } from '../../core/click/events'
+  import type { UnevenBar } from '../../core/practice/loop'
   import { formatTime } from '../../core/waveform/view'
   import Icon from '../ui/Icon.svelte'
   import Tabs from '../ui/Tabs.svelte'
@@ -43,11 +47,23 @@
     selection: Range | null
     selectedBeat: number | null
     position: number
+    playing: boolean
     onedit: (label: string, command: (map: BeatMap) => BeatMap) => void
     onmode: (mode: TempoMode) => void
     /** FR-C5: setting a meter by hand switches the accent on. */
     onmeterset: () => void
     onselectbeat: (index: number | null) => void
+    /** The beats as they click. */
+    played: readonly PlayedBeat[]
+    /** The one among them that the tools for beat 1 change, and what to call it. */
+    beatHere: number
+    beatName: string | null
+    uneven: readonly UnevenBar[]
+    /** Makes that beat beat 1, or no longer. */
+    ontoggle1: () => void
+    /** Changes the bars from that beat on; the command gets its index in the map. */
+    oneditbars: (label: string, command: (map: BeatMap, index: number) => BeatMap) => void
+    ongotobeat: (index: number) => void
     onreanalyze: (options: ReanalyzeOptions) => void
     /** Re-tracks the song at a chip's tempo (×2/3, ×3/2), or null where the analysis can't. */
     retrackTempo: (map: BeatMap, bpm: number) => BeatMap | null
@@ -64,10 +80,18 @@
     selection,
     selectedBeat,
     position,
+    playing,
     onedit,
     onmode,
     onmeterset,
     onselectbeat,
+    played,
+    beatHere,
+    beatName,
+    uneven,
+    ontoggle1,
+    oneditbars,
+    ongotobeat,
     onreanalyze,
     retrackTempo,
     reanalyzing,
@@ -151,6 +175,81 @@
     if (key !== 'none') onmeterset()
   }
 
+  // Beat 1 by hand (FR-E8), from the beat at `beatHere` on.
+  const here = $derived(played[beatHere])
+  const hereAt = $derived((here?.t ?? 0) - map.offsetMs / 1000)
+  const sectionHere = $derived(sectionAt(map, hereAt))
+  /** Chosen for the next regular bars; until then, and after them, the meter there. */
+  let chosenKey = $state<string | null>(null)
+  const barsKey = $derived(
+    chosenKey ?? meterKey(map.sections[sectionHere]?.meter ?? { num: 4, den: 4 }),
+  )
+  /** With a selection around this beat, regular bars stop at its end. */
+  const until = $derived(
+    selection && selection[0] <= hereAt + 0.05 && selection[1] > hereAt ? selection[1] : null,
+  )
+  const barsEnd = $derived(
+    until !== null
+      ? `the end of the selection (${formatTime(until, 0.1)})`
+      : `the end of the ${sectionHere < map.sections.length - 1 ? 'section' : 'song'}`,
+  )
+  const unevenBefore = $derived(uneven.findLast((bar) => bar.index < beatHere))
+  const unevenAfter = $derived(uneven.find((bar) => bar.index > beatHere))
+  const unevenHere = $derived(
+    uneven.find((bar) => bar.index <= beatHere && beatHere < bar.index + bar.beats),
+  )
+
+  /** While the song plays, a tool keeps to the beat it was pressed at until it has done its work. */
+  let held = false
+  /** The pointer is down on a button; a click may follow. */
+  let pressed = false
+
+  function hold(event: Event) {
+    const tool = event.target instanceof Element && event.target.closest('button, select')
+    if (!tool || !here || !playing) return
+    pressed = event.type === 'pointerdown' && tool instanceof HTMLButtonElement
+    if (selectedBeat !== null) return
+    held = true
+    onselectbeat(beatHere)
+  }
+
+  /** The tools go along with the song again, unless the user chose the beat. */
+  function release() {
+    if (held) onselectbeat(null)
+    held = pressed = false
+  }
+
+  /** Let go beside the button: no click comes. */
+  const lifted = () => pressed && setTimeout(() => pressed && release(), 100)
+
+  function goTo(index: number) {
+    held = false
+    ongotobeat(index)
+  }
+
+  function regularBars() {
+    const meter = meterOf(barsKey)
+    if (meter)
+      oneditbars(`Bars of ${barsKey} from ${formatTime(hereAt, 0.1)}`, (m, index) =>
+        startBars(m, index, meter, until ?? undefined),
+      )
+    chosenKey = null
+    release()
+  }
+
+  function shiftLater(delta: 1 | -1) {
+    oneditbars(
+      `Later bars one beat ${delta < 0 ? 'earlier' : 'later'} from ${formatTime(hereAt, 0.1)}`,
+      (m, index) => shiftBarsFrom(m, index, delta),
+    )
+    release()
+  }
+
+  function toggleHere() {
+    ontoggle1()
+    release()
+  }
+
   // Re-analyze: engine, optional tempo hint (the last tap, else the current tempo), edits.
   let method = $state<AnalysisMethod>('auto')
   let hintOn = $state(false)
@@ -176,6 +275,8 @@
   const range = () => selection ?? undefined
   const where = (label: string) => (scope ? `${label} (${scope})` : label)
 </script>
+
+<svelte:window onpointerup={lifted} />
 
 {#if !stacked}
   <Tabs
@@ -293,7 +394,7 @@
     </label>
     <div class="row" role="group" aria-label="Shift the downbeat">
       <span>
-        Move beat 1{#if scope}<small>in {scope}</small>{/if}
+        Move every beat 1<small>in {scope ?? 'the whole song'}</small>
       </span>
       <span class="pair">
         <button
@@ -320,6 +421,113 @@
         is elsewhere.
       </p>
     {/if}
+  </fieldset>
+
+  <fieldset
+    onpointerdowncapture={hold}
+    onpointercancelcapture={release}
+    onclickcapture={() => (pressed = false)}
+    onkeydowncapture={(event) => (event.key === 'Enter' || event.key === ' ') && hold(event)}
+  >
+    <legend>Beat 1 by hand</legend>
+    <div class="row" role="group" aria-label="Which beat">
+      <span>
+        {beatName ?? 'No beats'}
+        {#if unevenHere}<small>in a bar of {unevenHere.beats}</small>{/if}
+      </span>
+      <span class="pair">
+        <button
+          type="button"
+          class="arrow"
+          aria-label="Previous beat"
+          disabled={beatHere <= 0}
+          onclick={() => goTo(beatHere - 1)}
+        >
+          <Icon name="earlier" />
+        </button>
+        <button
+          type="button"
+          class="arrow"
+          aria-label="Next beat"
+          disabled={beatHere >= played.length - 1}
+          onclick={() => goTo(beatHere + 1)}
+        >
+          <Icon name="later" />
+        </button>
+      </span>
+    </div>
+    <button type="button" disabled={!here || here.barPos === null} onclick={toggleHere}>
+      {here?.barPos === 1 ? 'Not beat 1' : 'Make it beat 1'}
+    </button>
+    <div class="row" role="group" aria-label="Regular bars from this beat">
+      <span>Regular bars<small>from here to {barsEnd}</small></span>
+      <span class="pair">
+        <select
+          aria-label="Meter from here"
+          value={barsKey}
+          onchange={(event) => (chosenKey = event.currentTarget.value)}
+        >
+          {#each METERS.filter((meter) => meter !== null) as meter (meterKey(meter))}
+            <option value={meterKey(meter)}>{meterKey(meter)}</option>
+          {/each}
+        </select>
+        <button type="button" disabled={!here} onclick={regularBars}>Count</button>
+      </span>
+    </div>
+    <div class="row" role="group" aria-label="Shift the later bars">
+      <span>Shift the later bars<small>every beat 1 from here on</small></span>
+      <span class="pair">
+        <button
+          type="button"
+          class="arrow"
+          aria-label="Later bars one beat earlier"
+          disabled={!here || here.barPos === null}
+          onclick={() => shiftLater(-1)}
+        >
+          <Icon name="earlier" />
+        </button>
+        <button
+          type="button"
+          class="arrow"
+          aria-label="Later bars one beat later"
+          disabled={!here || here.barPos === null}
+          onclick={() => shiftLater(1)}
+        >
+          <Icon name="later" />
+        </button>
+      </span>
+    </div>
+    {#if uneven.length}
+      <div class="row" role="group" aria-label="Uneven bars">
+        <span>
+          {uneven.length} uneven {uneven.length === 1 ? 'bar' : 'bars'}
+          <small>marked yellow above the waveform</small>
+        </span>
+        <span class="pair">
+          <button
+            type="button"
+            class="arrow"
+            aria-label="Previous uneven bar"
+            disabled={!unevenBefore}
+            onclick={() => unevenBefore && goTo(unevenBefore.index)}
+          >
+            <Icon name="earlier" />
+          </button>
+          <button
+            type="button"
+            class="arrow"
+            aria-label="Next uneven bar"
+            disabled={!unevenAfter}
+            onclick={() => unevenAfter && goTo(unevenAfter.index)}
+          >
+            <Icon name="later" />
+          </button>
+        </span>
+      </div>
+    {/if}
+    <p class="hint">
+      Or choose <em>Beat 1</em> at the waveform and tap the beats: those in between count on by themselves.
+    </p>
   </fieldset>
 </div>
 

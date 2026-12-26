@@ -3,7 +3,7 @@
   import type { Range } from '../../core/beatmap/edit'
   import type { Section } from '../../core/beatmap/types'
   import type { PlayedBeat } from '../../core/click/events'
-  import type { LoopRegion } from '../../core/practice/loop'
+  import type { LoopRegion, UnevenBar } from '../../core/practice/loop'
   import { peakColumns, type Peaks } from '../../core/waveform/peaks'
   import {
     barNumbers,
@@ -28,8 +28,9 @@
    *
    * Pointer: drag to scroll, pinch (or Ctrl + wheel) to zoom, tap to move the playhead, drag the
    * loop's ends to change it. With `editable`: drag a marker to move that beat, double-tap to add
-   * one. With `selectMode`: drag to select a range. Keyboard: ← → move the selected beat (Shift:
-   * 10 ms), Delete removes it, + and − zoom.
+   * one. With `markMode`: tap a beat to make it beat 1, or no longer (FR-E8). With `selectMode`:
+   * drag to select a range. Keyboard: ← → move the selected beat (Shift: 10 ms), or with
+   * `markMode` go to the next one; 1 makes it beat 1 or no longer, Delete removes it, + and − zoom.
    */
   interface Props {
     peaks: Peaks
@@ -39,7 +40,10 @@
     sections: readonly Section[]
     position: number
     playing: boolean
+    /** Bars without the usual number of beats. */
+    uneven: readonly UnevenBar[]
     editable: boolean
+    markMode: boolean
     selectMode: boolean
     selection: Range | null
     /** The practice loop, snapped to bars; `loopOn`: whether it plays. */
@@ -51,6 +55,10 @@
     onmovebeat: (index: number, t: number) => void
     onaddbeat: (t: number) => void
     ondeletebeat: (index: number) => void
+    /** Null: the one at the playhead. */
+    onmarkbeat: (index: number | null) => void
+    /** To the next beat (1) or the one before (−1). */
+    onstep: (by: 1 | -1) => void
     onselect: (range: Range | null) => void
     /** The loop's end was dragged; not snapped. */
     onloop: (region: LoopRegion) => void
@@ -63,7 +71,9 @@
     sections,
     position,
     playing,
+    uneven,
     editable,
+    markMode,
     selectMode,
     selection,
     loop,
@@ -74,6 +84,8 @@
     onmovebeat,
     onaddbeat,
     ondeletebeat,
+    onmarkbeat,
+    onstep,
     onselect,
     onloop,
   }: Props = $props()
@@ -85,6 +97,8 @@
   const TAP_PX = 5
   const HIT_PX = 12
   const HANDLE_PX = 22
+  /** Beats at least this far apart can be told from each other by a finger, and numbered. */
+  const BEAT_PX = 16
 
   let canvas = $state<HTMLCanvasElement>()
   let width = $state(0)
@@ -95,6 +109,8 @@
   let looping = $state.raw<LoopRegion | null>(null)
   /** A finger or the mouse is on it: the view stays where it is held. */
   let touching = $state(false)
+  /** It shows a beat the user went to while the song plays elsewhere, until the song gets there. */
+  let away = false
   /** A loop set while the waveform was hidden. */
   let unseen: LoopRegion | null = null
 
@@ -120,8 +136,15 @@
 
   // Keep the playhead on screen while playing.
   $effect(() => {
+    // The first tap that zooms in shows a beat without choosing it.
+    if (!playing || (selectedBeat === null && !markMode)) away = false
     if (!playing || touching || width === 0) return
     const current = untrack(() => view)
+    if (away) {
+      const x = xAt(current, position)
+      if (x < 0 || x > width * 0.9) return
+      away = false
+    }
     const next = follow(current, position, duration, width)
     if (next !== current) view = next
   })
@@ -164,6 +187,26 @@
     setView({ start: (start + end) / 2 - (secPerPx * width) / 2, secPerPx })
   }
 
+  /** Pixels from beat to beat around this one: the usual gap, as there may be a break beside it. */
+  function beatPx(index: number): number {
+    const around = times.slice(Math.max(0, index - 2), index + 3)
+    const gaps = around.slice(1).map((t, i) => t - around[i]!)
+    gaps.sort((a, b) => a - b)
+    return (gaps[(gaps.length - 1) >> 1] ?? Infinity) / view.secPerPx
+  }
+
+  /** Scrolls to a beat, and zooms in where the beats are too close to pick one. */
+  export function showBeat(index: number) {
+    const t = times[index]
+    if (t === undefined || width === 0) return
+    away = playing
+    const px = beatPx(index)
+    const x = xAt(view, t)
+    if (px >= BEAT_PX && x > 2 * HANDLE_PX && x < width - 2 * HANDLE_PX) return
+    const secPerPx = px >= BEAT_PX ? view.secPerPx : (view.secPerPx * px) / (2 * BEAT_PX)
+    setView({ start: t - (width / 2) * secPerPx, secPerPx })
+  }
+
   // ── Drawing ────────────────────────────────────────────────────────────────────────────────
 
   function colors(element: HTMLElement) {
@@ -175,6 +218,7 @@
       text: get('--text'),
       muted: get('--text-muted'),
       accent: get('--accent'),
+      warn: get('--warn'),
     }
   }
 
@@ -272,11 +316,22 @@
       labelEnd = at + textWidth
     })
 
+    // Uneven bars are marked in the ruler: wrong ones are easy to find.
+    g.fillStyle = c.warn
+    g.globalAlpha = 0.4
+    for (const { index, beats: count } of uneven) {
+      const [from, to] = [xAt(view, times[index]!), xAt(view, times[index + count] ?? duration)]
+      if (to > 0 && from < width) g.fillRect(from, 0, Math.max(3, to - from), top - 10)
+    }
+    g.globalAlpha = 1
+
     // Beats, and bar numbers in the ruler.
     const first = Math.max(0, lowerBound(times, view.start - 1))
     const last = lowerBound(times, end + 1)
     const dense = (end - view.start) / Math.max(1, last - first) < 4 * view.secPerPx
     // Bar lines and numbers thin out to every 2nd, 4th, … bar as the bars get close.
+    const numbered =
+      markMode && (end - view.start) / Math.max(1, last - first) >= BEAT_PX * view.secPerPx
     const barsOnScreen = Math.max(1, (bars[Math.max(first, last - 1)] ?? 0) - (bars[first] ?? 0))
     const pxPerBar =
       (xAt(view, times[Math.max(first, last - 1)] ?? 0) - xAt(view, times[first] ?? 0)) /
@@ -306,6 +361,11 @@
       }
       g.fillStyle = down ? c.accent : c.muted
       if (!dense || down) g.fillRect(x - 0.5, 0, 2, 5)
+      if (numbered && beat.barPos !== null) {
+        g.textBaseline = 'middle'
+        g.fillStyle = beat.barPos === 1 ? c.accent : c.text
+        g.fillText(String(beat.barPos), x + 4, top + 28)
+      }
       if (i === selectedBeat) {
         g.fillStyle = c.text
         g.beginPath()
@@ -467,11 +527,20 @@
     } else if (current?.kind === 'loop' && current.moved && looping) {
       onloop(looping)
     } else if ((current?.kind === 'pan' || current?.kind === 'loop') && !current.moved) {
-      tap(x)
+      if (!markMode) tap(x)
+      else if (current.kind === 'pan') markTap(x) // a loop's end is on a beat 1
     }
     drag = null
     selecting = null
     looping = null
+  }
+
+  function markTap(x: number) {
+    const index = nearestBeat(times, timeAt(view, x), Infinity)
+    // Too close to pick one: the first tap zooms in there.
+    if (index >= 0 && beatPx(index) < BEAT_PX) return showBeat(index)
+    if (index >= 0 && Math.abs(xAt(view, times[index]!) - x) <= HANDLE_PX) onmarkbeat(index)
+    else tap(x)
   }
 
   function tap(x: number) {
@@ -483,6 +552,7 @@
     else {
       onselectbeat(null)
       onselect(null)
+      away = false
       onseek(t)
     }
   }
@@ -506,12 +576,18 @@
   })
 
   function keydown(event: KeyboardEvent) {
+    if (event.ctrlKey || event.metaKey || event.altKey) return // the browser's
     if (event.key === '+' || event.key === '=') zoom(2)
     else if (event.key === '-') zoom(0.5)
     else if (event.key === 'Escape') {
       onselect(null)
       onselectbeat(null)
-    } else if (editable && selectedBeat !== null && beats[selectedBeat]) {
+      away = false
+    } else if (event.key === '1' && (markMode || (editable && selectedBeat !== null))) {
+      if (!event.repeat) onmarkbeat(selectedBeat)
+    } else if (markMode && event.key === 'ArrowLeft') onstep(-1)
+    else if (markMode && event.key === 'ArrowRight') onstep(1)
+    else if (editable && selectedBeat !== null && beats[selectedBeat]) {
       const step = event.shiftKey ? 0.01 : 0.001
       if (event.key === 'ArrowLeft') onmovebeat(selectedBeat, beats[selectedBeat]!.t - step)
       else if (event.key === 'ArrowRight') onmovebeat(selectedBeat, beats[selectedBeat]!.t + step)
@@ -526,8 +602,15 @@
   <canvas
     bind:this={canvas}
     class:select={selectMode}
+    class:mark={markMode}
     tabindex="0"
-    aria-label="Waveform with beat markers. Drag to scroll, pinch or Ctrl and wheel to zoom, tap to move the playhead, drag the loop's ends to change it."
+    aria-label="Waveform with beat markers. Drag to scroll, pinch or Ctrl and wheel to zoom, {markMode
+      ? 'tap a beat to make it beat 1 or no longer; left and right arrow go to the next beat, 1 changes it'
+      : editable
+        ? 'drag a beat to move it, double-tap to add one'
+        : selectMode
+          ? 'drag to select a range'
+          : 'tap to move the playhead'}. Drag the loop's ends to change it."
     onpointerdown={pointerdown}
     onpointermove={pointermove}
     onpointerup={pointerup}
@@ -556,6 +639,10 @@
 
   canvas.select {
     cursor: crosshair;
+  }
+
+  canvas.mark {
+    cursor: pointer;
   }
 
   canvas:focus-visible {

@@ -11,12 +11,13 @@
     moveBeat,
     sectionAt,
     setMode,
+    toggleDownbeat,
     type Range,
   } from '../core/beatmap/edit'
   import { EditHistory } from '../core/beatmap/history'
   import { bpmAtSpeed, stepSpeed } from '../core/beatmap/timing'
   import type { BeatMap, ClickSound, PracticeSettings, TempoMode } from '../core/beatmap/types'
-  import { clickEvents, playedBeats } from '../core/click/events'
+  import { clickEvents, playedBeats, trackedBeat } from '../core/click/events'
   import type { DecodedSong } from '../core/decode/sink'
   import { computePeaks, type Peaks } from '../core/waveform/peaks'
   import { beatsExport } from '../core/export/beats-json'
@@ -37,6 +38,7 @@
     loopPoints,
     snapLoop,
     startPlan,
+    unevenBars,
     type LoopRegion,
   } from '../core/practice/loop'
   import { beatAt, beatsInBar } from '../core/practice/now'
@@ -48,7 +50,7 @@
     type SongSettings,
     type StorageUse,
   } from '../core/session/session'
-  import { barNumbers, formatTime, lowerBound } from '../core/waveform/view'
+  import { barNumbers, formatTime, lowerBound, nearestBeat } from '../core/waveform/view'
   import EditPanel from './editor/EditPanel.svelte'
   import Waveform from './editor/Waveform.svelte'
   import { reloadWithUpdate, updateReady } from '../platform/service-worker'
@@ -145,8 +147,8 @@
   let selection = $state.raw<Range | null>(null)
   let selectedBeat = $state<number | null>(null)
   // What a touch on the waveform does: move the playhead (beats can't be grabbed by mistake),
-  // edit beats (Follow mode) or select a range.
-  let touch = $state<'playhead' | 'beats' | 'select'>('playhead')
+  // set beat 1, edit beats (Follow mode) or select a range.
+  let touch = $state<'playhead' | 'bars' | 'beats' | 'select'>('playhead')
   // Beats are edited in Follow mode only: in Fixed mode (also after an undo) a touch moves the playhead.
   const touchNow = $derived(
     (view === 'practice' && !wide.current) || (touch === 'beats' && beatMap?.mode !== 'follow')
@@ -217,6 +219,9 @@
   // Where the song is. Read on every frame, these change with the beat.
   const times = $derived(played.map((beat) => beat.t))
   const bars = $derived(barNumbers(played))
+  /** The beat that the tools for beat 1 change: the selected one, else the one at the playhead. */
+  const beatHere = $derived(selectedBeat ?? nearestBeat(times, position, Infinity))
+  const uneven = $derived(beatMap ? unevenBars(beatMap, played) : [])
   const sectionNow = $derived(beatMap ? sectionAt(beatMap, position) : 0)
   const bar = $derived(bars[lowerBound(times, position + 1e-3) - 1] || null)
   const beatIndex = $derived(beatAt(times, position))
@@ -433,12 +438,25 @@
     }
   }
 
+  /** Beats get other indices when some are added or taken away: the same one stays selected. */
+  function keepSelected(): () => void {
+    const at = selectedBeat === null ? undefined : times[selectedBeat]
+    const offset = beatMap?.offsetMs ?? 0
+    return () => {
+      if (at === undefined || !beatMap) return
+      const index = nearestBeat(times, at + (beatMap.offsetMs - offset) / 1000, 0.03)
+      selectedBeat = index < 0 ? null : index
+    }
+  }
+
   function edit(label: string, command: (map: BeatMap) => BeatMap) {
     if (!history || busy) return
     editMessage = null
+    const reselect = keepSelected()
     try {
       beatMap = history.apply(label, command)
       historyStep++
+      reselect()
     } catch (error) {
       editMessage = error instanceof Error ? error.message : String(error)
     }
@@ -446,22 +464,61 @@
 
   function undo() {
     if (!history?.canUndo || busy) return
+    const reselect = keepSelected()
     beatMap = history.undo()
     historyStep++
-    selectedBeat = null
+    reselect()
   }
 
   function redo() {
     if (!history?.canRedo || busy) return
+    const reselect = keepSelected()
     beatMap = history.redo()
     historyStep++
-    selectedBeat = null
+    reselect()
   }
 
   function chooseMode(mode: TempoMode) {
     edit(mode === 'fixed' ? 'Fixed grid' : 'Follow', (m) => setMode(m, mode))
     selectedBeat = null
     if (mode === 'fixed' && touch === 'beats') touch = 'playhead'
+  }
+
+  /** Changes the bars from the beat at `beatHere` on (FR-E8); a beat 1 set by hand is heard. */
+  function editBars(label: string, command: (map: BeatMap, index: number) => BeatMap) {
+    const beat = played[beatHere]
+    if (!beat || !beatMap) return
+    const index = trackedBeat(beatMap, beat.t)
+    if (index < 0) {
+      editMessage =
+        'No beat was found at this click of the grid. Choose one beside it, or let the click follow the song.'
+      return
+    }
+    const before = beatMap
+    edit(label, (m) => command(m, index))
+    if (beatMap === before) return
+    accent = true
+    announceBeat()
+  }
+
+  /** The beat the user went to or changed, for screen readers. */
+  let beatSaid = $state('')
+  const announceBeat = () => (beatSaid = played[beatHere] ? beatName(beatHere) : '')
+
+  function toggleBeat1() {
+    const down = played[beatHere]?.barPos === 1
+    editBars(down ? 'Remove beat 1' : 'Set beat 1', toggleDownbeat)
+  }
+
+  /** Selects a beat, and takes the playhead along unless the song plays. */
+  function goToBeat(index: number) {
+    const beat = played[index]
+    if (!beat) return
+    selectedBeat = index
+    // Not `seek`: only a tap elsewhere ends a loop that is off (FR-P1).
+    if (!playing) movePlayhead(Math.max(0, beat.t))
+    waveform?.showBeat(index)
+    announceBeat()
   }
 
   const engineName = (id: string) =>
@@ -547,6 +604,10 @@
   /** A tap on the waveform. Like a selection, a loop that is off ends with a tap elsewhere. */
   function seek(t: number) {
     if (!loopOn && loop && (t < loop.start || t > loop.end)) loopRegion = null
+    movePlayhead(t)
+  }
+
+  function movePlayhead(t: number) {
     player?.seek(t)
     position = player?.position ?? t
   }
@@ -917,7 +978,11 @@
 
   async function toggle() {
     if (!player || reanalyzing || busy) return
-    if (!player.playing) return play()
+    if (!player.playing) {
+      // The tools for the bars go along with the playhead again.
+      if (touchNow !== 'beats') selectedBeat = null
+      return play()
+    }
     player.stop()
     playing = false
     position = player.position
@@ -1230,6 +1295,7 @@
     <p class="home-message" class:warn={homeMessage?.warn} role="status">
       {homeMessage?.text ?? ''}
     </p>
+    <p class="unseen" role="status">{beatSaid}</p>
 
     {#if stage.kind === 'decoding' || stage.kind === 'analyzing'}
       <div class="busy">
@@ -1401,7 +1467,9 @@
                   sections={beatMap.sections}
                   {position}
                   {playing}
+                  {uneven}
                   editable={touchNow === 'beats'}
+                  markMode={touchNow === 'bars'}
                   selectMode={touchNow === 'select'}
                   {selection}
                   {loop}
@@ -1409,8 +1477,10 @@
                   {selectedBeat}
                   onseek={seek}
                   onselectbeat={(index) => (selectedBeat = index)}
-                  onmovebeat={(index, t) =>
-                    edit('Move beat', (m) => moveBeat(m, index, trackedTime(t)))}
+                  onmovebeat={(index, t) => {
+                    edit('Move beat', (m) => moveBeat(m, index, trackedTime(t)))
+                    selectedBeat = index
+                  }}
                   onaddbeat={(t) => {
                     edit('Add beat', (m) => addBeat(m, trackedTime(t)))
                     selectedBeat = null
@@ -1419,6 +1489,12 @@
                     edit('Delete beat', (m) => deleteBeat(m, index))
                     selectedBeat = null
                   }}
+                  onmarkbeat={(index) => {
+                    selectedBeat = index ?? beatHere
+                    toggleBeat1()
+                    if (index === null && playing) selectedBeat = null
+                  }}
+                  onstep={(by) => goToBeat(beatHere + by)}
                   onselect={(range) => (selection = range)}
                   onloop={(region) => (loopRegion = region)}
                 />
@@ -1464,7 +1540,7 @@
             {#if wide.current || view === 'edit'}
               <div class="tools">
                 <fieldset class="choice" aria-label="What a touch on the waveform does">
-                  {#each [['playhead', 'Playhead'], ['beats', 'Edit beats'], ['select', 'Select range']] as const as [value, label] (value)}
+                  {#each [['playhead', 'Playhead'], ['bars', 'Beat 1'], ['beats', 'Edit beats'], ['select', 'Select range']] as const as [value, label] (value)}
                     <label
                       title={value === 'beats' && beatMap.mode !== 'follow'
                         ? 'Beats are edited in Follow mode'
@@ -1478,7 +1554,7 @@
                         disabled={value === 'beats' && beatMap.mode !== 'follow'}
                         onchange={() => {
                           touch = value
-                          if (value !== 'beats') selectedBeat = null
+                          if (value !== 'beats' && value !== 'bars') selectedBeat = null
                         }}
                       />
                       <span>{label}</span>
@@ -1556,6 +1632,7 @@
               {selection}
               {selectedBeat}
               {position}
+              {playing}
               onedit={edit}
               onmode={chooseMode}
               onmeterset={() => (accent = true)}
@@ -1564,6 +1641,13 @@
               {reanalyzing}
               {reanalyzeMessage}
               onselectbeat={(index) => (selectedBeat = index)}
+              {played}
+              {beatHere}
+              beatName={played[beatHere] ? beatName(beatHere) : null}
+              {uneven}
+              ontoggle1={toggleBeat1}
+              oneditbars={editBars}
+              ongotobeat={goToBeat}
             />
           </div>
           <div class="panel" id="panel-export" hidden={panel !== 'export'} {...tabPanel('export')}>

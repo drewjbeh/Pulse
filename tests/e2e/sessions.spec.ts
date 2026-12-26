@@ -186,6 +186,24 @@ test('opening a known file continues its session instead of adding another', asy
   await expect(songs(page)).toHaveCount(1)
 })
 
+test('a beat 1 set by hand is still there after opening the song again', async ({ page }) => {
+  await page.goto('/')
+  await openGroove(page)
+  await expect(saved(page)).toBeVisible()
+  await show(page, 'Edit', 'Bars')
+  const next = page.getByRole('button', { name: 'Next beat', exact: true })
+  const which = page.getByRole('group', { name: 'Which beat' })
+  while (!(await which.textContent())?.includes('Bar 3, beat 3 at')) await next.click()
+  await page.getByRole('button', { name: 'Make it beat 1' }).click()
+  const uneven = page.getByRole('group', { name: 'Uneven bars' })
+  await expect(uneven).toContainText('2 uneven bars')
+  await page.getByRole('button', { name: 'All songs' }).click()
+  await expect(songs(page)).toHaveCount(1)
+  await openGroove(page) // the same file: its saved session
+  await show(page, 'Edit', 'Bars')
+  await expect(uneven).toContainText('2 uneven bars')
+})
+
 test('songs can be renamed and deleted', async ({ page }) => {
   await page.goto('/')
   const { buffer } = await openGroove(page)

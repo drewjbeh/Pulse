@@ -7,6 +7,7 @@ import {
   setMode,
   shiftDownbeat,
 } from '../../src/core/beatmap/edit'
+import { mainMeter } from '../../src/core/beatmap/bars'
 import type { BeatMap, Meter, TempoMode } from '../../src/core/beatmap/types'
 
 /**
@@ -112,14 +113,16 @@ export function globalFixes(
     add(`Hint ${bpm}`, () => again(found, bpm))
   }
   const meter = found.sections[0]?.meter?.num ?? 0
-  for (let shift = 1; shift < meter; shift++)
-    add(`Downbeat +${shift}`, () => {
-      let map = found
-      for (let i = 0; i < shift; i++) map = shiftDownbeat(map, 1)
-      return map
-    })
-  const wanted = target.map.sections[0]?.meter ?? null
-  if (wanted?.num !== found.sections[0]?.meter?.num)
+  // Both ways: with uneven bars, 3 later isn't 1 earlier.
+  for (const delta of [1, -1] as const)
+    for (let shift = 1; shift < meter; shift++)
+      add(`Downbeat ${delta < 0 ? '-' : '+'}${shift}`, () => {
+        let map = found
+        for (let i = 0; i < shift; i++) map = shiftDownbeat(map, delta)
+        return map
+      })
+  const wanted = mainMeter(target.map)
+  if (wanted?.num !== mainMeter(found)?.num)
     add(`Meter ${wanted ? `${wanted.num}/${wanted.den}` : 'none'}`, () => setMeter(found, wanted))
   const ms = target.map.offsetMs - found.offsetMs
   if (ms) add(`Nudge ${ms} ms`, () => nudge(found, ms))

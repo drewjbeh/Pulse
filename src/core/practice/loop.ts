@@ -2,7 +2,7 @@ import { median } from '../audio/alignment'
 import { sectionAt } from '../beatmap/edit'
 import type { BeatMap, Meter, PracticeSettings } from '../beatmap/types'
 import type { ClickEvent, PlayedBeat } from '../click/events'
-import { countInNumbers } from './now'
+import { beatsInBar, countInNumbers } from './now'
 import type { LoopFrames } from './timeline'
 
 /**
@@ -20,6 +20,27 @@ export function meterAt(map: BeatMap, beat: PlayedBeat): Meter | null {
   if (beat.barPos === null) return null
   // Sections are in tracked time, without the nudge; a grid beat may round to just before one.
   return map.sections[sectionAt(map, beat.t - map.offsetMs / 1000 + 1e-3)]?.meter ?? null
+}
+
+/** A bar that doesn't have the meter's number of beats (FR-E8). */
+export interface UnevenBar {
+  /** Its beat 1 among the played beats. */
+  index: number
+  beats: number
+}
+
+/** The uneven bars, but not a pickup or the end of a part, which may be cut short. */
+export function unevenBars(map: BeatMap, played: readonly PlayedBeat[]): UnevenBar[] {
+  const out: UnevenBar[] = []
+  let start = -1
+  played.forEach(({ barPos }, i) => {
+    if (barPos === null) start = -1
+    if (barPos !== 1) return
+    if (start >= 0 && i - start !== beatsPerBar(map, played[start]!))
+      out.push({ index: start, beats: i - start })
+    start = i
+  })
+  return out
 }
 
 /** Beats per bar where this beat is played; null without bars. */
@@ -167,7 +188,8 @@ export function countInBeats(
   const bar = played[barIndex]
   if (bar) {
     const beats = beatsPerBar(map, bar)
-    const length = (beats ?? 1) * beatPeriod(played, barIndex, beats ?? 4)
+    const inBeats = beats ? beatsInBar(played, barIndex, beats) : 1
+    const length = inBeats * beatPeriod(played, barIndex, beats ?? 4)
     const inBar = from <= bar.t + 1.5 * length // with some slack for an uneven one
     if (loop && (!inBar || bar.t >= loop.end - 1e-6)) from = loop.start
     else if (inBar) from = bar.t
