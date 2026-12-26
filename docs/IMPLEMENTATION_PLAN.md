@@ -232,10 +232,23 @@ Every milestone so far added its controls to one long page. This one designs the
 
 **Exit = v1 done:** every FR and NFR in the spec is checked off on desktop and the Pixel.
 
+---
+
+### M8 — Drum removal (after v1) · **L**
+
+Play along without the song's drums, separated on the device. Requirements, candidate models, design and the steps are in [DRUM_REMOVAL.md](DRUM_REMOVAL.md).
+
+1. **Test on the Pixel, go or no-go** · M: two models, time, memory, heat, sound.
+2. **A song with versions** · M: switch, storage, export, attaching a version made elsewhere. Useful even if step 1 fails.
+3. **Separation in the app** · M.
+4. **Hardening** · S.
+
+**Exit:** a song on the Pixel plays without its drums, offline, and the user practices with it.
+
 ## 3. Order and dependencies
 
 ```
-M0 ─► M1 ─► M2 ─┬─► M3 ─► M4 ─► M5 ─► M6b ─► M7
+M0 ─► M1 ─► M2 ─┬─► M3 ─► M4 ─► M5 ─► M6b ─► M7 ─► M8
                 └─(fail)─► M2b ONNX ─┘        M6 can run alongside M4/M5 (only needs M3's data model)
 ```
 

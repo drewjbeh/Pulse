@@ -6,7 +6,7 @@
 > Items tagged **[D#]** are confirmed decisions; **[Q#]** are still open. See §12.
 
 ### Changelog
-- **v0.23:** Beat 1 by hand (FR-E8): single beats can be made beat 1 or no longer, regular bars counted from any beat on, and all later bars shifted, for songs where the analysis finds bars of the wrong length. The other edits now keep uneven bars. "Open with Pulse" and sharing are specified (FR-I1).
+- **v0.23:** Beat 1 by hand (FR-E8): single beats can be made beat 1 or no longer, regular bars counted from any beat on, and all later bars shifted, for songs where the analysis finds bars of the wrong length. The other edits now keep uneven bars. "Open with Pulse" and sharing are specified (FR-I1). Drum removal is planned for a later release ([DRUM_REMOVAL.md](DRUM_REMOVAL.md)).
 - **v0.22:** Interface (M6b, §8). Songs, practice, edit and export are views of their own instead of one long page, next to each other where there is room; a stage view shows the beat in large. The loop's ends can be dragged in the waveform (FR-P1). The screen stays on while a song plays. The export panel says how long and large the file will be. Fonts (Barlow) are bundled.
 - **v0.21:** Full export (M5, §4.6, §6.5). MP3 (**D10 decided:** wasm-media-encoders), 24-bit WAV, sample rates, the loop as range, count-in, practice speed, MIDI, CSV and Audacity labels. One file per export: the *extras* are formats of their own, with the same range, speed and count-in, so a MIDI file lines up with the audio (§7). Every export is placed by the code of practice playback and equals it to the sample. A look-ahead limiter at −1 dBFS replaces scaling the whole file down (FR-X6). Slowed-down exports are stretched in up to four workers whose segments join bit for bit (FR-X5): 3.6 s instead of 14.3 s for four minutes at 50% on the desktop; 12.7 s on the Pixel, saving included (NFR-4: 15 s). The save dialog comes before rendering, because browsers show one only shortly after a click (FR-X7). The default volumes are now music −3 dB, click 0 dB (FR-E2).
 - **v0.20:** Practice playback (M4, §4.4, §6.5). The music, the click, the loop and the count-in play in one AudioWorklet; a new speed, loop or position takes over without a gap, because a second stretcher is primed while the first plays on. At 100% the song plays unprocessed. The loop the user chose is kept as chosen and snapped to the bars anew after every edit (FR-P1, §7). With a count-in, playback starts on a bar (FR-P3). Rubber Band's early onsets (−7 ms at 50% on synthetic drums) are **not** corrected: on six real songs the median was 0–2 ms, so a correction would add an error. On the Pixel: no underruns while playing at 50–125% (one is possible in the first seconds after opening a song, §11), and a 15-minute song stays within NFR-6.
@@ -80,7 +80,7 @@
 - Warping or quantizing the original audio to a fixed grid. Slowing it down uniformly for practice *is* in scope (§4.4).
 - Importing audio from video files (MP4, MOV, MKV) and exotic formats (WMA, AC3). Moved to v2 because it needs ffmpeg.wasm.
 - FLAC export.
-- Stem separation, chord or key detection, cloud sync, accounts, and an iOS-native build.
+- Stem separation (planned after v1, drums first: [DRUM_REMOVAL.md](DRUM_REMOVAL.md)), chord or key detection, cloud sync, accounts, and an iOS-native build.
 - Public distribution. Pulse is for personal use, so app-store compliance and license auditing are out of scope.
 
 ## 3. Users
@@ -531,4 +531,5 @@ Personal-set results are also **reported per slice** (metal, rock/indie, punk, p
 | Q12 | Reference device | Google Pixel 6 Pro | **decided** |
 | Q13 | Gate thresholds (§9.2) | As proposed | **decided** |
 | Q15 | Unclear downbeat in a clear meter | Keep the bars, accent off by default, UI says the downbeat is uncertain (separate phase confidence) | **decided** 2026-12-11 |
+| Q17–Q19 | Drum removal after v1: time per song, delivery of the model, online fallback | See [DRUM_REMOVAL.md](DRUM_REMOVAL.md) §7 | open |
 | Q16 | Memory budget (NFR-6) | A measured budget on the Pixel 6 Pro: < 1.2 GB renderer, < 1.1 GB app process for 15 minutes (was < 600 MB, unreachable even with Essentia) | **decided** 2026-12-11 |
