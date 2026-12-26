@@ -544,7 +544,9 @@
   /** Display time (nudge included) to the time of the tracked beat. */
   const trackedTime = (t: number) => t - (beatMap?.offsetMs ?? 0) / 1000
 
+  /** A tap on the waveform. Like a selection, a loop that is off ends with a tap elsewhere. */
   function seek(t: number) {
+    if (!loopOn && loop && (t < loop.start || t > loop.end)) loopRegion = null
     player?.seek(t)
     position = player?.position ?? t
   }

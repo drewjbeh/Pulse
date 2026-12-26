@@ -115,6 +115,32 @@ test("the loop's ends can be dragged, and a tap there still moves the playhead",
   await expect(page.getByText(/^\s*Loop 0:00\S+\s+\(6 bars\)\s*$/)).toBeVisible()
 })
 
+test('a loop that is off is cleared by a tap elsewhere, and the next one begins there', async ({
+  page,
+}) => {
+  await page.goto('/')
+  await openGroove(page)
+  const box = (await page.locator('canvas').boundingBox())!
+  // The whole song shows: 24 s. Below the loop's handles.
+  const tap = (t: number) => page.mouse.click(box.x + (t / 24) * box.width, box.y + box.height / 2)
+  const text = page.getByText(/^\s*Loop (off: )?0:\S+\s+\(4 bars\)\s*$/)
+  await button(page, 'Loop').click()
+  await expect(text).toHaveText(/Loop 0:00/)
+  // On, it stays, wherever the tap is.
+  await tap(12)
+  await expect(page.locator('.time')).toHaveText(/^0:1[12]/)
+  await expect(text).toHaveText(/Loop 0:00/)
+  await button(page, 'Loop').click()
+  await expect(text).toHaveText(/Loop off: 0:00/)
+  await tap(4)
+  await expect(page.locator('.time')).toHaveText(/^0:0[34]/)
+  await expect(text).toHaveText(/Loop off: 0:00/)
+  await tap(12.5)
+  await expect(text).toHaveCount(0)
+  await button(page, 'Loop').click()
+  await expect(text).toHaveText(/Loop 0:1[12]/)
+})
+
 test('a re-analysis is told where the user is by then', async ({ page }) => {
   // Slow enough to be somewhere else before it is done.
   await page.addInitScript(() => {

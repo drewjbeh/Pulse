@@ -127,7 +127,7 @@
 - **FR-E7** Undo and redo (command stack, at least 100 steps).
 
 ### 4.4 Practice
-- **FR-P1** **Loop:** select a region and loop playback seamlessly, click included. The loop snaps to bars (to beats where there are none, FR-A7), one at least. Without a selection it takes the last loop, or 4 bars from the playhead; "4 bars from here" moves it without a pointer. Its ends are handles in the waveform: dragged, they snap when released. A loop too short to grab is zoomed in on when it is set. While the loop is on, playback stays in it: a position outside moves to its start. Turned off, it is remembered.
+- **FR-P1** **Loop:** select a region and loop playback seamlessly, click included. The loop snaps to bars (to beats where there are none, FR-A7), one at least. Without a selection it takes the last loop, or 4 bars from the playhead; "4 bars from here" moves it without a pointer. Its ends are handles in the waveform: dragged, they snap when released. A loop too short to grab is zoomed in on when it is set. While the loop is on, playback stays in it: a position outside moves to its start. Turned off, it is remembered until a tap elsewhere in the waveform clears it; the next loop then begins at that place.
 - **FR-P2** **Slow down:** playback speed from 50% to 125% in 5% steps, also while playing, **pitch preserved**, using a time-stretch engine running in an AudioWorklet.
   - The **click is never time-stretched**, because stretching smears its transient. Clicks are re-scheduled at the scaled beat times (`t / speed`), so they stay crisp.
 - **FR-P3** **Count-in:** 0, 1 or 2 bars of click before playback starts, at the current speed and in the loop's meter. With a beats-only meter it is 0, 4 or 8 beats (FR-A7).
