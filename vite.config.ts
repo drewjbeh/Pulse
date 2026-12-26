@@ -46,6 +46,9 @@ export default defineConfig({
         // Essentia.js and later WASM/model files exceed Workbox's 2 MiB default.
         maximumFileSizeToCacheInBytes: 32 * 1024 * 1024,
         navigateFallback: 'index.html',
+        // The page of the very first visit too: what it loads later (the stretcher) would
+        // otherwise need the network until it is reloaded.
+        clientsClaim: true,
         cleanupOutdatedCaches: true,
       },
     }),

@@ -20,11 +20,12 @@ export function trackForeignRequests(
   return foreign
 }
 
-/** Resolves once the service worker is active, i.e. after its install step precached the app. */
+/** Resolves once the service worker has precached the app and serves this page. */
 export async function serviceWorkerReady(page: Page): Promise<void> {
   await page.evaluate(async () => {
     await navigator.serviceWorker.ready
   })
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null)
 }
 
 /** A synthetic 4/4 groove as a WAV, so no personal files are needed. */
